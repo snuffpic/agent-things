@@ -29,3 +29,4 @@ outputs/*
 !outputs/codex-session-status.js
 !outputs/agent-things-oktamind.zip
 !outputs/oktamind/
+!outputs/oktamind/session-progress/dist/

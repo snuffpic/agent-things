@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "progress": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/src/harnesses/oktamind/oktamind-mcp.cjs"
+      ],
+      "env": {
+        "AGENT_THINGS_LANG": "zh"
+      },
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

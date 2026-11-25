@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "session-progress",
+  "version": "1.3.5",
+  "description": "记录并读取每个会话的进度清单：事项、完成比例与备注；右侧工作台有“进度”卡片，会话列表里有进度的会话前显示小圆环。",
+  "author": {
+    "name": "snuffpic"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/snuffpic/agent-things#readme",
+  "repository": "https://github.com/snuffpic/agent-things",
+  "keywords": [
+    "progress",
+    "checklist",
+    "session",
+    "agent-things"
+  ],
+  "extensions": {
+    "com.oktamind.plugin": {
+      "displayName": "会话进度",
+      "icon": "icon.svg",
+      "client": {
+        "entry": "dist/client.js"
+      },
+      "host": {
+        "entry": "src/harnesses/oktamind/oktamind-host.cjs"
+      }
+    }
+  }
+}

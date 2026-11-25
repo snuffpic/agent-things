@@ -69,6 +69,9 @@ function fakeHostContext({ dataDir, pluginId = 'session-progress' }) {
   const cleanups = [];
   const warnings = [];
   const state = { disposed: false, emitError: null };
+  // Stand-ins for the host's `ctx.commands` and `ctx.sideAsk` (contract H1 / H4): what the plugin registered, and what it asked the model.
+  const commands = new Map();
+  const sideAsk = { calls: [], reply: null, startError: null, models: [], listError: null, disposed: 0 };
   const ctx = {
     pluginId,
     dataDir,
@@ -85,6 +88,22 @@ function fakeHostContext({ dataDir, pluginId = 'session-progress' }) {
         events.push({ type, payload: JSON.parse(JSON.stringify(payload ?? null)), sessionId: options.sessionId ?? null });
       },
     },
+    commands: {
+      async register(command) { commands.set(command.name, command); },
+    },
+    sideAsk: {
+      start(input) {
+        sideAsk.calls.push(input);
+        if (sideAsk.startError) throw sideAsk.startError;
+        const result = Promise.resolve().then(() => (typeof sideAsk.reply === 'function' ? sideAsk.reply(input) : sideAsk.reply));
+        result.catch(() => {});
+        return { result, dispose() { sideAsk.disposed += 1; } };
+      },
+      async listModels() {
+        if (sideAsk.listError) throw sideAsk.listError;
+        return sideAsk.models;
+      },
+    },
     effect(setup) { cleanups.push(setup()); },
   };
   return {
@@ -93,12 +112,20 @@ function fakeHostContext({ dataDir, pluginId = 'session-progress' }) {
     warnings,
     state,
     methods,
-    /** Calls a remote method like OKtaMind's plugin_host_call would (JSON in, JSON out, sessionId in the call context). */
-    async call(method, args = {}, sessionId = null) {
+    commands,
+    sideAsk,
+    /** Calls a remote method like OKtaMind's plugin_host_call would (JSON in, JSON out, sessionId and the user action in the call context). */
+    async call(method, args = {}, sessionId = null, userAction = 'user-action-1') {
       const handler = methods.get(method);
       if (!handler) throw new Error(`no remote method ${method}`);
-      const result = await handler(JSON.parse(JSON.stringify(args)), { pluginId, method, sessionId, userAction: null, signal: undefined });
+      const result = await handler(JSON.parse(JSON.stringify(args)), { pluginId, method, sessionId, userAction, signal: undefined });
       return JSON.parse(JSON.stringify(result ?? null));
+    },
+    /** Runs a registered slash command like the host does when the user sends `/<name> <rawInput>`. */
+    async runCommand(name, rawInput = '', sessionId = 's1', userAction = 'user-action-1') {
+      const command = commands.get(name);
+      if (!command) throw new Error(`no command ${name}`);
+      return command.handler({ sessionId, rawInput, signal: undefined, attachments: [], userAction });
     },
     dispose() { state.disposed = true; for (const cleanup of cleanups.splice(0)) cleanup(); },
     take(type) { return events.filter(event => event.type === type); },

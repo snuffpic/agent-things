@@ -86,7 +86,7 @@ test('apply registers the workbench card and the row mark in the slots the platf
   const host = fakeCtx({ call: async (method) => (method === 'watch' ? { status: 200, body: { items: { s1: { sessionId: 's1', state: 'unfinished', progress: 40, totalTasks: 5, completedTasks: 2 } } } } : { status: 200, body: {} }) });
   exports.apply(host.ctx);
   const byslot = Object.fromEntries(host.registered.map(entry => [entry.slot, entry]));
-  assert.deepEqual(Object.keys(byslot).sort(), ['sidebar.right.pane.tab', 'sidebar.session.row.leading']);
+  assert.deepEqual(Object.keys(byslot).sort(), ['conversation.chat.commandview', 'plugins.bundle.config', 'sidebar.right.pane.tab', 'sidebar.session.row.leading']);
   assert.equal(byslot['sidebar.right.pane.tab'].descriptor.key, 'progress');
   assert.equal(byslot['sidebar.right.pane.tab'].descriptor.title, '进度');
   assert.equal(typeof byslot['sidebar.right.pane.tab'].descriptor.icon, 'function');
@@ -96,7 +96,7 @@ test('apply registers the workbench card and the row mark in the slots the platf
 
   const Mark = byslot['sidebar.session.row.leading'].component;
   await new Promise(resolve => setImmediate(resolve));
-  const shown = Mark({ sessionId: 's1' });
+  const shown = Mark({ sessionId: 's1' }).children[0]; // without a Popover in the host the mark is an anchor around the ring button
   assert.equal(shown.props['data-progress-mark'], 's1');
   assert.match(shown.props['aria-label'], /进度 40%.*2 \/ 5/);
   assert.equal(Mark({ sessionId: 'no-progress' }), null, 'a session without progress shows nothing at all');
@@ -112,7 +112,7 @@ test('pushes update the marks: a summary adds or removes a mark, and a reconnect
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(Mark({ sessionId: 'a' }), null);
   host.emit('summary', { revision: 2, items: { a: { sessionId: 'a', state: 'completed', progress: 100, totalTasks: 2, completedTasks: 2 } } });
-  assert.match(Mark({ sessionId: 'a' }).props['aria-label'], /进度 100%/);
+  assert.match(Mark({ sessionId: 'a' }).children[0].props['aria-label'], /进度 100%/);
   host.emit('summary', { revision: 3, items: { a: null } });
   assert.equal(Mark({ sessionId: 'a' }), null, 'a cleared session loses its mark');
   items = { b: { sessionId: 'b', state: 'unfinished', progress: 10, totalTasks: 0, completedTasks: 0 } };

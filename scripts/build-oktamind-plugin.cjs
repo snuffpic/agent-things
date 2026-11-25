@@ -17,6 +17,8 @@ const PLUGIN_DIR = path.join(OUT_ROOT, 'oktamind', PLUGIN_ID);
 const ZIP_FILE = path.join(OUT_ROOT, 'agent-things-oktamind.zip');
 const SPEC_VERSION = '1.0.0';
 const SIDEBAR_HTML = path.join(SRC, 'plugins/things/sidecars/things_board/index.html');
+const FOUNDATION_SOURCE = path.join(SRC, 'ui-foundation.cjs');
+const CARD_SOURCE = path.join(SRC, 'session-status.js');
 const CLIENT_SOURCE = path.join(SRC, 'harnesses/oktamind/oktamind-client.js');
 const SKILL_SOURCE = path.join(SRC, 'harnesses/oktamind/SKILL.md');
 // The core's write lock needs the macOS launch bridge; the plugin runs in OKtaMind's sandbox, so it ships a portable one under the core's name.
@@ -75,6 +77,9 @@ function clientBundle(version) {
     '    var exports = module.exports;',
     `    var __AGENT_THINGS_VERSION__ = ${JSON.stringify(version)};`,
     `    var __AGENT_THINGS_SIDEBAR_HTML__ = ${JSON.stringify(sidebarHtml())};`,
+    // The compact progress card runs in its own embedded page: it needs the shared presentation rules and the shared card renderer as text.
+    `    var __AGENT_THINGS_FOUNDATION_JS__ = ${JSON.stringify(fs.readFileSync(FOUNDATION_SOURCE, 'utf8'))};`,
+    `    var __AGENT_THINGS_CARD_JS__ = ${JSON.stringify(fs.readFileSync(CARD_SOURCE, 'utf8'))};`,
     body.trimEnd(),
     '    return module.exports;',
     '  },',
@@ -92,7 +97,7 @@ function manifest(pkg) {
     $schema: `https://agent-plugins.org/schemas/${SPEC_VERSION}/plugin.schema.json`,
     name: PLUGIN_ID,
     version: pkg.version,
-    description: '记录并读取每个会话的进度清单：事项、完成比例与备注；右侧工作台有“进度”卡片，会话列表里有进度的会话前显示小圆环。',
+    description: '记录并读取每个会话的进度清单：事项、完成比例与备注；右侧工作台有“进度”卡片，会话列表里有进度的会话前显示小圆环，点开可看精简卡片；输入 /things 在会话里查看，点“更新进度”由后台模型整理事项。',
     author: { name: 'snuffpic' },
     license: pkg.license || 'MIT',
     homepage: pkg.homepage,

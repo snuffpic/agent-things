@@ -23,12 +23,13 @@ function startHost() {
   return { host, dataDir, mod, cleanup() { host.dispose(); fs.rmSync(dataDir, { recursive: true, force: true }); } };
 }
 
-test('the host entry declares only the services it uses and registers the four operations', () => {
+test('the host entry declares only the services it uses and registers its operations', () => {
   const { host, mod, cleanup } = startHost();
   try {
-    assert.deepEqual(mod.inject, ['events', 'remote']);
+    assert.deepEqual(mod.inject, ['events', 'remote', 'commands', 'sideAsk']);
     assert.equal(mod.name, 'session-progress');
-    assert.deepEqual(host.ctx.remote.list(), ['getSession', 'locate', 'performAction', 'watch']);
+    assert.deepEqual(host.ctx.remote.list(), ['getCard', 'getSession', 'getSettings', 'listModels', 'locate', 'performAction', 'rpc', 'saveSettings', 'watch']);
+    assert.deepEqual([...host.commands.keys()], ['things']);
   } finally { cleanup(); }
 });
 
@@ -51,7 +52,7 @@ test('getSession: an empty session reads as unstarted; the title from the page i
   } finally { cleanup(); }
 });
 
-test('performAction: save, conflict (409), clear, analyze hand-off, locate, and the update-info stub', async () => {
+test('performAction: save, conflict (409), clear, locate, and the update-info stub', async () => {
   const { host, cleanup } = startHost();
   try {
     const saved = await host.call('performAction', { sessionId: 's1', action: 'update', payload: { expectedRevision: 0, record: { state: 'unfinished', progress: 40, note: '先做一半' }, title: '会话一' } });
@@ -70,12 +71,7 @@ test('performAction: save, conflict (409), clear, analyze hand-off, locate, and 
     assert.equal(pushed.status, 400);
     assert.match(pushed.body.error, /不支持/);
 
-    const analyze = await host.call('performAction', { sessionId: 's1', action: 'analyze' });
-    assert.equal(analyze.status, 200);
-    assert.equal(analyze.body.started, false);
-    assert.equal(analyze.body.delegated, 'composer');
-    assert.equal(analyze.body.session.analyzing, false, 'the sidebar must not be left waiting for an analysis that never runs');
-
+    // (analyze is a real run now; test/oktamind-parity-host.test.cjs covers it)
     const info = await host.call('performAction', { action: 'app-update-info' });
     assert.equal(info.body.updateInfo.unsupported, true);
     assert.equal((await host.call('performAction', { sessionId: 's1', action: 'nope' })).status, 400);

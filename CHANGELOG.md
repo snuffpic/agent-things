@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.3.6
 
 - **Added OKtaMind support**: a native `session-progress` plugin for OKtaMind, built by `scripts/build-oktamind-plugin.cjs` into `outputs/oktamind/session-progress/` and `outputs/agent-things-oktamind.zip` (part of `npm run build:bundles`). It adds progress rings to session rows, a **Progress** tab in the workbench that embeds the shared sidebar, and an MCP server with tools to read, update and clear a session's progress. Changes made by the model are detected from the ledger file and pushed to the open page. The ledger is kept in the plugin's own data folder.
+- **OKtaMind: six features on par with the other clients.** (1) Click a session-row ring to open a compact progress card in a popover; clicks never reach the row. (2) `/things` shows the card in the conversation without a model call (`analyze`, `0`-`100`, `done`, `clear`, or a note). (3) The MCP tools and skill are unchanged. (4) Both cards have an **打开侧栏** button that opens the workbench card (`ctx.workbench.open`). (5) **更新进度** now runs for real: a background model (`ctx.sideAsk`, default the host's background chain, or a model pinned on the plugin settings page) reads the whole conversation and the result is written to the ledger like `update_session_tasks`; running and failed states are shown, and the old "paste a prompt into the composer" behaviour is removed. (6) Rings, popover and cards follow the host's light/dark mode and accent colour. Needs an OKtaMind build with the matching plugin APIs.
+- Also: a session whose first update failed is now announced to open pages (the ledger watcher used to look only at sessions with a record).
 
 ---
 
 - **新增 OKtaMind 支持**：为 OKtaMind 提供原生 `session-progress` 插件，由 `scripts/build-oktamind-plugin.cjs` 构建到 `outputs/oktamind/session-progress/` 和 `outputs/agent-things-oktamind.zip`（包含在 `npm run build:bundles` 中）。包含会话列表进度圆环、嵌入共享侧栏的工作台「进度」标签页，以及用于读取、更新和清除会话进度的 MCP 服务；模型写入的变更通过监听账本文件检测并推送到已打开的页面。账本保存在插件自己的数据目录中。
+- **OKtaMind 补齐六项功能**：（1）点击会话行圆环，在气泡里打开精简进度卡片，点击不会传到会话行；（2）`/things` 在会话里直接显示卡片，不调用模型（`analyze`、`0`-`100`、`done`、`clear` 或备注）；（3）MCP 工具与技能不变；（4）两处卡片都有「打开侧栏」按钮，调用 `ctx.workbench.open` 打开工作台卡片；（5）「更新进度」真正执行：由后台模型（`ctx.sideAsk`，默认宿主的后台候选链，或在插件设置页钉住的模型）读取整段对话，结果按 `update_session_tasks` 的规则写入账本，并显示进行中与失败状态，原先“往输入框塞提示词”的做法已移除；（6）圆环、气泡与卡片跟随宿主的深浅色与主题色。需要提供对应插件接口的 OKtaMind 版本。
+- 另外：首次更新就失败的会话现在也会通知已打开的页面（账本监听此前只看有记录的会话）。
 
 ## 1.3.5 (2026-11-21)
 

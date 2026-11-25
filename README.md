@@ -71,6 +71,11 @@ Agent Things is a session progress plugin for AI coding sessions on macOS. It su
 OKtaMind runs the plugin natively, so there is no `npx agent-things` step for it. Build or download `outputs/agent-things-oktamind.zip`, then in OKtaMind open the plugin manager, choose install from a file, and pick the archive (installing it again over an older `session-progress` replaces that version). Restart the session or reload plugins afterwards.
 
 - It adds a progress ring to each session row that has progress, and a **Progress** tab in the workbench that shows the same board as the other clients.
+- **Click the ring** to open a compact progress card in a popover (the click never switches or renames the session), with an **打开侧栏** button that opens the workbench card for that session.
+- **`/things`** shows the same compact card in the conversation without going to the model. Arguments: none (card only), `analyze` (update the list), `0`-`100`, `done`, `clear`, or free text as the note.
+- **更新进度** (the update button in the card and `/things analyze`) asks a background model to read the whole conversation and writes the resulting task list to the ledger, with the same revision rules as the MCP tools. Progress and failures (unavailable model, expired action) show in the card. Choose the model in the plugin's settings page: follow the host's background default (the one used for titles) or pin one model.
+- Rings, popover and cards follow OKtaMind's light/dark mode and accent colour.
+- These features need an OKtaMind build that provides the plugin APIs `ctx.sideAsk` (with `model` and `listModels`), `ctx.commands` view commands (`conversation.chat.commandview`), `ctx.workbench.open` and the `Popover` of `@oktamind/plugin-ui`; on an older build the ring still opens the workbench card when `ctx.workbench` exists, and the other pieces stay inactive.
 - The model reads and writes progress through four tools exposed by the plugin's MCP server; no conversation id is needed, OKtaMind supplies the session.
 - The ledger lives in the plugin's own data folder and is not shared with the other clients. An older 0.1.0 ledger is not migrated.
 - The interface language is fixed to Simplified Chinese in this version, and "locate in conversation" is not available yet.

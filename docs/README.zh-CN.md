@@ -64,6 +64,17 @@ Agent Things 是 macOS 上的 AI 编程会话进度插件，支持 **ChatGPT**�
 | Antigravity                | 会话列表进度圆环、侧边 Things 面板、`/things`  | 无。从 Dock 正常打开即可，见下方“为什么 ChatGPT 或 Antigravity 会重新打开一次”                        |
 | Claude Desktop（本地 Code 会话） | 消息流中的 `/things` 卡片；会话列表进度圆环需手动开启 | 安装后执行 `/reload-plugins`；如需会话列表圆环，开启「开发者 → Enable Main Process Debugger」 |
 | DeepSeek Harness（`dsh`）    | 会话列表进度圆环、右侧 `things` 面板、`/things`、插件详情页模型配置 | 需 Node.js 24.9 及以上；运行 `dsh --profile web` 启动                            |
+| OKtaMind | 会话列表进度圆环、右侧工作台「进度」标签页 | 在 OKtaMind 插件管理中安装插件压缩包，见下方“OKtaMind” |
+
+## OKtaMind
+
+OKtaMind 原生运行该插件，不需要执行 `npx agent-things`。构建或下载 `outputs/agent-things-oktamind.zip`，在 OKtaMind 的插件管理中选择从文件安装并选中该压缩包（在已安装的旧版 `session-progress` 上再次安装会覆盖旧版），之后重新打开会话或重载插件。
+
+- 有进度的会话在列表中显示进度圆环；工作台新增「进度」标签页，显示与其他客户端相同的看板。
+- 模型通过插件 MCP 服务提供的四个工具读写进度，无需填写会话标识，会话由 OKtaMind 提供。
+- 账本保存在插件自己的数据目录中，不与其他客户端共用；旧的 0.1.0 账本不会迁移。
+- 当前版本界面语言固定为简体中文，暂不支持“在对话中定位”。
+- 用 `node scripts/build-oktamind-plugin.cjs` 重新构建压缩包（也包含在 `npm run build:bundles` 中）。
 
 ## 安装
 
@@ -217,7 +228,3 @@ npm run verify
 ## 许可
 
 [MIT](../LICENSE) © 2026 snuffpic
-
-## 更新计划
-
-- OKtaMind 支持

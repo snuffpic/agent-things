@@ -26,7 +26,7 @@
   ],
   "scripts": {
     "test": "SESSION_STATUS_PORT=0 SESSION_STATUS_CONFIG=/tmp/agent-things-test-isolated-config.json node --test --test-timeout=60000 test/*.test.cjs",
-    "build:bundles": "node scripts/build-shared-ui.cjs && node scripts/build-antigravity-bundle.cjs && node scripts/build-codex-bundle.cjs && node scripts/build-dsh-bundle.cjs",
+    "build:bundles": "node scripts/build-shared-ui.cjs && node scripts/build-antigravity-bundle.cjs && node scripts/build-codex-bundle.cjs && node scripts/build-dsh-bundle.cjs && node scripts/build-oktamind-plugin.cjs",
     "build:bridge": "node scripts/build-native-bridge.cjs",
     "prepack": "npm run build:bridge && npm run build:bundles",
     "mcp": "node bin/codex-session-status.cjs mcp",

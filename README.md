@@ -64,6 +64,17 @@ Agent Things is a session progress plugin for AI coding sessions on macOS. It su
 | Antigravity | Progress rings in the session list, Things side panel, `/things` | None. Open it from the Dock as usual; see "Why does ChatGPT or Antigravity close and reopen once?" below |
 | Claude Desktop (local Code sessions) | `/things` card in the conversation; session-list rings must be turned on | Run `/reload-plugins` after installing; for session-list rings, turn on **Developer → Enable Main Process Debugger** |
 | DeepSeek Harness (`dsh`) | Progress rings in the session list, `things` right-side pane, `/things`, Plugin Manager model settings | Requires Node.js 24.9+; start with `dsh --profile web` |
+| OKtaMind | Progress rings in the session list, a **Progress** tab in the right-side workbench | Install the plugin archive from the OKtaMind plugin manager; see "OKtaMind" below |
+
+## OKtaMind
+
+OKtaMind runs the plugin natively, so there is no `npx agent-things` step for it. Build or download `outputs/agent-things-oktamind.zip`, then in OKtaMind open the plugin manager, choose install from a file, and pick the archive (installing it again over an older `session-progress` replaces that version). Restart the session or reload plugins afterwards.
+
+- It adds a progress ring to each session row that has progress, and a **Progress** tab in the workbench that shows the same board as the other clients.
+- The model reads and writes progress through four tools exposed by the plugin's MCP server; no conversation id is needed, OKtaMind supplies the session.
+- The ledger lives in the plugin's own data folder and is not shared with the other clients. An older 0.1.0 ledger is not migrated.
+- The interface language is fixed to Simplified Chinese in this version, and "locate in conversation" is not available yet.
+- Rebuild the archive with `node scripts/build-oktamind-plugin.cjs` (also part of `npm run build:bundles`).
 
 ## Installation
 
@@ -217,7 +228,3 @@ npm run verify
 ## License
 
 [MIT](LICENSE) © 2026 snuffpic
-
-## Roadmap
-
-- OKtaMind support

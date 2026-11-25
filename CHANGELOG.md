@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Added OKtaMind support**: a native `session-progress` plugin for OKtaMind, built by `scripts/build-oktamind-plugin.cjs` into `outputs/oktamind/session-progress/` and `outputs/agent-things-oktamind.zip` (part of `npm run build:bundles`). It adds progress rings to session rows, a **Progress** tab in the workbench that embeds the shared sidebar, and an MCP server with tools to read, update and clear a session's progress. Changes made by the model are detected from the ledger file and pushed to the open page. The ledger is kept in the plugin's own data folder.
+
+---
+
+- **新增 OKtaMind 支持**：为 OKtaMind 提供原生 `session-progress` 插件，由 `scripts/build-oktamind-plugin.cjs` 构建到 `outputs/oktamind/session-progress/` 和 `outputs/agent-things-oktamind.zip`（包含在 `npm run build:bundles` 中）。包含会话列表进度圆环、嵌入共享侧栏的工作台「进度」标签页，以及用于读取、更新和清除会话进度的 MCP 服务；模型写入的变更通过监听账本文件检测并推送到已打开的页面。账本保存在插件自己的数据目录中。
+
 ## 1.3.5 (2026-11-21)
 
 - **Fixed Antigravity client support**: Added a native cold-launch startup watcher (`--watch-startup`, `127.0.0.1:29222`) for `Antigravity.app` so recent Antigravity builds that only enable CDP via CLI flags cleanly quit and reopen with `--remote-debugging-port=29222` on normal Dock/Finder launches, restoring sidebar progress rings and message locate navigation alongside the Things pane and `/things` command; added `doctor` port diagnostics, setup restart prompts, and `autostart.json` opt-out (`~/.gemini/antigravity/session-status/autostart.json`).

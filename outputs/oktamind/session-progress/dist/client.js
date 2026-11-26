@@ -37,7 +37,7 @@ var STATE_COLORS = { unstarted: '#9098a2', unfinished: '#c89b38', completed: '#5
 var CARD_KEY = 'progress';
 var PANEL_WIDTH = 340; // the shared card's own width (presentation.layout.panelWidth): the frame is exactly the card, nothing around it
 var CARD_MIN_HEIGHT = 120;
-var CARD_MAX_HEIGHT = 560;
+var CARD_MAX_HEIGHT = 4000; // a sanity bound only: in the conversation the card shows in full; the popover passes its own limit (see popoverMaxHeight)
 var CARD_START_HEIGHT = 240;
 
 // ── Runs inside the embedded page ──────────────────────────────────────────────────────────────────────────────────
@@ -331,7 +331,7 @@ function makeProgressMark(store, themeStore, deps) {
         h(PopoverContent, Object.assign({ side: 'right', align: 'start', sideOffset: 8, 'data-progress-panel': props.sessionId,
           style: { width: PANEL_WIDTH, padding: 0, border: 0, background: 'transparent', borderRadius: 20, overflow: 'hidden',
             boxShadow: theme.mode === 'light' ? '0 14px 45px #26344520' : '0 16px 54px #0005' } }, STOP_HANDLERS),
-          open ? h(deps.CompactCard, { sessionId: props.sessionId, title: props.title || '会话进度',
+          open ? h(deps.CompactCard, { sessionId: props.sessionId, title: props.title || '会话进度', maxHeight: popoverMaxHeight(),
             onClose: function () { setOpen(false); }, onOpened: function () { setOpen(false); } }) : null)));
   };
 }
@@ -357,6 +357,7 @@ function compactBridge() {
   var mode = 'dark';
   var closable = false;
   var canOpenPane = false;
+  var maxHeight = 0; // 0: the whole card (in the conversation); > 0: the popover's limit, the card body scrolls inside it like the original
   var lastHeight = 0;
   var sizeWatched = false;
   window.__agentThingsLang = 'zh';
@@ -392,6 +393,18 @@ function compactBridge() {
     }
   }
   function cardNode() { return document.getElementById('at-card'); }
+  // The shared card turns its own scrolling off when embedded (max-height:none, body overflow visible). Inside the popover it gets the
+  // original panel's behaviour back: the card is at most the given height and its body scrolls under the fixed title.
+  function applyMaxHeight() {
+    var node = cardNode();
+    var panelRoot = node && node.querySelector ? node.querySelector('[data-codex-session-status-panel]') : null;
+    var shadow = panelRoot && panelRoot.shadowRoot;
+    if (!shadow) return;
+    var style = shadow.getElementById ? shadow.getElementById('at-max-height') : null;
+    if (!maxHeight) { if (style) style.remove(); return; }
+    if (!style) { style = document.createElement('style'); style.id = 'at-max-height'; shadow.appendChild(style); }
+    style.textContent = '.shell{max-height:' + maxHeight + 'px}.panel-body{overflow:auto}';
+  }
   function reportSize() {
     var node = cardNode();
     if (!node || typeof node.getBoundingClientRect !== 'function') return;
@@ -447,6 +460,7 @@ function compactBridge() {
         });
       } : undefined,
     });
+    applyMaxHeight();
     watchSize();
     reportSize();
   }
@@ -472,7 +486,10 @@ function compactBridge() {
     } else if (message.kind === 'init' || message.kind === 'session') {
       sessionId = message.sessionId || '';
       title = message.title || '';
-      if (message.kind === 'init') { closable = message.closable === true; canOpenPane = message.openPane === true; }
+      if (message.kind === 'init') {
+        closable = message.closable === true; canOpenPane = message.openPane === true;
+        maxHeight = typeof message.maxHeight === 'number' && message.maxHeight > 0 ? Math.floor(message.maxHeight) : 0;
+      }
       if (message.theme) applyTokens(message.theme);
       load();
     } else if (message.kind === 'theme') {
@@ -504,10 +521,17 @@ function composeCompactHtml(deps, theme) {
     '</head>\n<body><div id="at-card"></div>\n<script>(' + compactBridge.toString() + ')();<\/script>\n</body>\n</html>';
 }
 
-function clampHeight(value) {
+function clampHeight(value, limit) {
   var height = Number(value);
   if (!isFinite(height)) return CARD_START_HEIGHT;
-  return Math.max(CARD_MIN_HEIGHT, Math.min(CARD_MAX_HEIGHT, Math.ceil(height)));
+  var max = typeof limit === 'number' && limit > 0 ? Math.min(limit, CARD_MAX_HEIGHT) : CARD_MAX_HEIGHT;
+  return Math.max(CARD_MIN_HEIGHT, Math.min(max, Math.ceil(height)));
+}
+
+// The original panel is at most the window height minus a margin (max-height: calc(100vh - 16px)); the popover keeps the same room.
+function popoverMaxHeight() {
+  var viewport = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800;
+  return Math.max(CARD_MIN_HEIGHT, viewport - 32);
 }
 
 function errorText(error, fallback) { return (error && error.message) || fallback; }
@@ -522,19 +546,19 @@ function makeCompactCard(ctx, themeStore, deps) {
     var height = heightState[0];
     var setHeight = heightState[1];
     var canOpen = Boolean(ctx.workbench && typeof ctx.workbench.open === 'function');
-    var live = React.useRef({ sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened });
-    live.current = { sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened };
+    var live = React.useRef({ sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened, maxHeight: props.maxHeight });
+    live.current = { sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened, maxHeight: props.maxHeight };
     var html = React.useMemo(function () { return composeCompactHtml(deps, themeStore.get()); }, []);
     var post = React.useCallback(function (message) { try { handleRef.current && handleRef.current.post(message); } catch (_error) { /* the page may be gone */ } }, []);
 
     var onMessage = React.useCallback(function (data) {
       if (!data || typeof data !== 'object') return;
       if (data.kind === 'ready') {
-        post({ kind: 'init', sessionId: live.current.sessionId, title: live.current.title, theme: themeStore.get(), closable: typeof live.current.onClose === 'function', openPane: canOpen });
+        post({ kind: 'init', sessionId: live.current.sessionId, title: live.current.title, theme: themeStore.get(), closable: typeof live.current.onClose === 'function', openPane: canOpen, maxHeight: live.current.maxHeight || 0 });
       } else if (data.kind === 'close') {
         if (typeof live.current.onClose === 'function') live.current.onClose();
       } else if (data.kind === 'size') {
-        setHeight(clampHeight(data.height));
+        setHeight(clampHeight(data.height, live.current.maxHeight));
       } else if (data.kind === 'call') {
         if (data.op === 'openPane') {
           var opened = false;

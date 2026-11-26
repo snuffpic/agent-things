@@ -129,6 +129,9 @@ test('clicking the ring opens a Popover that is only the card: no padding, borde
   page.onMessage({ kind: 'ready' });
   const init = page.posted.at(-1);
   assert.deepEqual([init.kind, init.sessionId, init.title, init.closable, init.openPane], ['init', 's1', 'OROS项目代码与功能解析', true, true], 'the row title is the card title; the card shows × and 在侧栏打开');
+  assert.ok(init.maxHeight >= 120, 'the popover passes its height limit (the window minus a margin, like the original panel)');
+  page.onMessage({ kind: 'size', height: 99999 });
+  assert.equal(root.find(byProp('data-progress-card', 's1')).props.style.height, init.maxHeight + 'px', 'and the frame never grows past it; the card body scrolls instead');
 
   page.onMessage({ kind: 'call', id: 9, op: 'openPane', args: {} });
   assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }], 'contract H3: ctx.workbench.open(key, { sessionId }) with the key of the registered card');
@@ -188,7 +191,7 @@ test('the /things command view is registered under the key "things" and is the b
   assert.equal(t.pages.length, 1);
   t.pages[0].onMessage({ kind: 'ready' });
   const init = t.pages[0].posted.at(-1);
-  assert.deepEqual([init.title, init.closable, init.openPane], ['会话一', false, true], 'title of the open session; in the conversation the card has no ×');
+  assert.deepEqual([init.title, init.closable, init.openPane, init.maxHeight], ['会话一', false, true, 0], 'title of the open session; in the conversation the card has no × and no height limit');
   t.pages[0].onMessage({ kind: 'call', id: 2, op: 'openPane', args: {} });
   assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }]);
   assert.ok(root.find(byProp('data-progress-card', 's1')), 'the card stays in the conversation after opening the sidebar');
@@ -219,8 +222,10 @@ test('the card page asks the host half through getCard / rpc, answers its messag
   assert.deepEqual(t.hostCalls.filter(call => call.method !== 'watch').map(call => [call.method, call.args]), [['getCard', { sessionId: 's1' }], ['rpc', { message: { type: 'analyze', requestId: 'q1', key: 'k' } }]]);
   assert.deepEqual(page.posted.filter(m => m.kind === 'result').map(m => [m.id, m.response.status]).sort((a, b) => a[0] - b[0]), [[1, 200], [2, 200], [3, 404]]);
 
-  page.onMessage({ kind: 'size', height: 9999 });
-  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"560px"/, 'the frame follows the page height, within limits');
+  page.onMessage({ kind: 'size', height: 1800 });
+  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"1800px"/, 'in the conversation the card shows in full (it was cut at 560px)');
+  page.onMessage({ kind: 'size', height: 99999 });
+  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"4000px"/, 'only a sanity bound');
   page.onMessage({ kind: 'size', height: 310 });
   assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"310px"/);
 
@@ -490,6 +495,25 @@ test('page: the corner buttons are passed to the shared card only when the host 
   const refused = options.openPane({ key: 'k' });
   popover.send({ kind: 'result', id: popover.posted.at(-1).id, response: { status: 409, body: { error: '当前设备没有右侧栏' } } });
   await assert.rejects(refused, /当前设备没有右侧栏/, 'the shared card shows the reason under its buttons');
+});
+
+test('page: inside the popover the shared card gets the original scrolling back (max height on the shell, scrolling body); in the conversation it does not', async () => {
+  const t = setup();
+  const mountWith = async (init) => {
+    const page = runCompactBridge(t);
+    const styles = [];
+    const shadow = { getElementById: id => styles.find(item => item.id === id) || null, appendChild: node => { styles.push(Object.assign(node, { remove() { styles.splice(styles.indexOf(node), 1); } })); } };
+    page.container.querySelector = selector => (selector === '[data-codex-session-status-panel]' ? { shadowRoot: shadow } : null);
+    page.send({ kind: 'init', sessionId: 's1', title: '会话一', theme, ...init });
+    const call = page.posted.find(message => message.kind === 'call');
+    page.send({ kind: 'result', id: call.id, response: { status: 200, body: { key: 'k', session: {}, snapshot: { revision: 1, records: {} } } } });
+    await settle();
+    return styles;
+  };
+  const popover = await mountWith({ maxHeight: 612.7 });
+  assert.equal(popover.length, 1);
+  assert.equal(popover[0].textContent, '.shell{max-height:612px}.panel-body{overflow:auto}');
+  assert.deepEqual(await mountWith({}), [], 'the conversation card keeps the embedded full height');
 });
 
 test('page: the card\'s messages become host calls and the replies go back into the card; bookkeeping messages need no round trip', async () => {

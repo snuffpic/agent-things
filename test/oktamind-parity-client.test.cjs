@@ -100,6 +100,30 @@ test('the ring is a button that stops every click-like event, so the session row
   assert.ok(root.find(node => node.type === 'PopoverTrigger' && node.props.asChild === true && node.children.includes(button)));
 });
 
+test('the ring reacts like the original button: a faint backdrop on hover and while its panel is open, a press, the accent ring for keyboard focus; it keeps its 18px cell', async () => {
+  const t = setup();
+  t.emit('summary', { items: { s1: item('unfinished', 25) } });
+  const root = t.mount(t.h(t.component('sidebar.session.row.leading'), { sessionId: 's1' }));
+  const ring = () => root.find(byProp('data-progress-mark', 's1'));
+  assert.equal(ring().props.style.background, 'transparent');
+  assert.deepEqual([ring().props.style.width, ring().props.style.height, ring().props.style.margin], [26, 26, -4], 'a bigger hit area without moving the title');
+  ring().props.onMouseEnter();
+  assert.equal(ring().props.style.background, 'color-mix(in srgb, currentColor 8%, transparent)');
+  assert.equal(ring().props['data-hover'], 'true');
+  ring().props.onPointerDown();
+  assert.equal(ring().props.style.transform, 'scale(.94)');
+  ring().props.onPointerUp();
+  assert.equal(ring().props.style.transform, 'none');
+  ring().props.onMouseLeave();
+  assert.equal(ring().props.style.background, 'transparent');
+  root.find(node => node.type === 'Popover').props.onOpenChange(true);
+  assert.notEqual(ring().props.style.background, 'transparent', 'the backdrop stays while its panel is open');
+  ring().props.onFocus({ target: { matches: selector => selector === ':focus-visible' } });
+  assert.equal(ring().props.style.outline, '2px solid var(--primary)');
+  ring().props.onFocus({ target: { matches: () => false } });
+  assert.equal(ring().props.style.outline, 'none', 'a mouse click does not draw the focus ring');
+});
+
 test('clicking the ring opens a Popover that is only the card: no padding, border or background of its own, the card width, the original lift', async () => {
   const t = setup();
   t.emit('summary', { items: { s1: item('unfinished', 25) } });

@@ -306,6 +306,22 @@ function useProgressItem(store, sessionId) {
 function stopBubble(event) { if (event && typeof event.stopPropagation === 'function') event.stopPropagation(); }
 var STOP_HANDLERS = { onClick: stopBubble, onMouseDown: stopBubble, onPointerDown: stopBubble, onDoubleClick: stopBubble, onKeyDown: stopBubble };
 
+// The original ring button (session-status.js): a 28px hit area that gets a faint rounded backdrop on hover (the text colour at 8%),
+// presses down to .94 and shows the accent ring for keyboard focus. Inline styles here, so the states are React state. The ring keeps
+// its 18px cell: the button overflows it by the same amount on every side instead of pushing the title.
+var RING_HIT = 26;
+function ringButtonStyle(state, open) {
+  var active = state.hover || open;
+  return {
+    display: 'inline-grid', placeItems: 'center', boxSizing: 'border-box', width: RING_HIT, height: RING_HIT, margin: (18 - RING_HIT) / 2,
+    padding: 0, border: 0, borderRadius: 7, cursor: 'pointer', color: 'var(--foreground)',
+    background: active ? 'color-mix(in srgb, currentColor 8%, transparent)' : 'transparent',
+    transform: state.press ? 'scale(.94)' : 'none',
+    outline: state.focus ? '2px solid var(--primary)' : 'none', outlineOffset: 1,
+    transition: 'transform 160ms cubic-bezier(.23,1,.32,1), background-color 150ms cubic-bezier(.23,1,.32,1)',
+  };
+}
+
 function makeProgressMark(store, themeStore, deps) {
   var Popover = pluginUi.Popover;
   var PopoverTrigger = pluginUi.PopoverTrigger;
@@ -316,11 +332,22 @@ function makeProgressMark(store, themeStore, deps) {
     var openState = React.useState(false);
     var open = openState[0];
     var setOpen = openState[1];
+    var pointer = React.useState({ hover: false, press: false, focus: false });
+    var state = pointer[0];
+    var setPointer = pointer[1];
+    var mark = function (patch) { setPointer(function (prev) { return Object.assign({}, prev, patch); }); };
     if (!item) return null; // no progress, nothing in the row
     var label = ringLabel(item);
     var ring = h('button', {
       type: 'button', 'aria-label': label + '，点击查看', title: label, 'data-progress-mark': props.sessionId, 'data-theme-mode': theme.mode,
-      style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginRight: 4, padding: 0, border: 0, background: 'transparent', cursor: 'pointer' },
+      'data-hover': state.hover || open ? 'true' : 'false',
+      onMouseEnter: function () { mark({ hover: true }); },
+      onMouseLeave: function () { mark({ hover: false, press: false }); },
+      onPointerDown: function () { mark({ press: true }); },
+      onPointerUp: function () { mark({ press: false }); },
+      onFocus: function (event) { mark({ focus: Boolean(event && event.target && typeof event.target.matches === 'function' && event.target.matches(':focus-visible')) }); },
+      onBlur: function () { mark({ focus: false }); },
+      style: ringButtonStyle(state, open),
     }, h(ProgressRing, { item: item, theme: theme }));
     // A host without Popover (older than the plugin-ui this was written for): the ring still opens the workbench card.
     if (!Popover) return h('span', Object.assign({ 'data-progress-anchor': props.sessionId, onClickCapture: function () { deps.openCard(props.sessionId); } }, STOP_HANDLERS), ring);

@@ -26,7 +26,7 @@ var h = React.createElement;
 // Same colors as src/ui-foundation.cjs (a test pins the equality).
 var STATE_COLORS = { unstarted: '#9098a2', unfinished: '#c89b38', completed: '#548eea', pushed: '#a17be3' };
 var CARD_KEY = 'progress';
-var PANEL_WIDTH = 360;
+var PANEL_WIDTH = 340; // the shared card's own width (presentation.layout.panelWidth): the frame is exactly the card, nothing around it
 var CARD_MIN_HEIGHT = 120;
 var CARD_MAX_HEIGHT = 560;
 var CARD_START_HEIGHT = 240;
@@ -318,8 +318,12 @@ function makeProgressMark(store, themeStore, deps) {
     return h('span', Object.assign({ 'data-progress-anchor': props.sessionId, style: { display: 'inline-flex' } }, STOP_HANDLERS),
       h(Popover, { open: open, onOpenChange: setOpen },
         h(PopoverTrigger, { asChild: true }, ring),
-        h(PopoverContent, Object.assign({ side: 'right', align: 'start', sideOffset: 8, 'data-progress-panel': props.sessionId, style: { width: PANEL_WIDTH, padding: 0, overflow: 'hidden' } }, STOP_HANDLERS),
-          open ? h(deps.CompactCard, { sessionId: props.sessionId, title: '会话进度', onOpened: function () { setOpen(false); } }) : null)));
+        // The popover adds nothing but the original panel's lift: no padding, border or background of its own (the card has them)
+        h(PopoverContent, Object.assign({ side: 'right', align: 'start', sideOffset: 8, 'data-progress-panel': props.sessionId,
+          style: { width: PANEL_WIDTH, padding: 0, border: 0, background: 'transparent', borderRadius: 20, overflow: 'hidden',
+            boxShadow: theme.mode === 'light' ? '0 14px 45px #26344520' : '0 16px 54px #0005' } }, STOP_HANDLERS),
+          open ? h(deps.CompactCard, { sessionId: props.sessionId, title: props.title || '会话进度',
+            onClose: function () { setOpen(false); }, onOpened: function () { setOpen(false); } }) : null)));
   };
 }
 
@@ -342,6 +346,8 @@ function compactBridge() {
   var sessionId = '';
   var title = '';
   var mode = 'dark';
+  var closable = false;
+  var canOpenPane = false;
   var lastHeight = 0;
   var sizeWatched = false;
   window.__agentThingsLang = 'zh';
@@ -424,6 +430,13 @@ function compactBridge() {
       container: container, key: payload.key, title: title || '会话进度', snapshot: payload.snapshot, analysisState: payload.analysisState,
       session: payload.session, theme: mode, lang: 'zh', independent: true, streamConnected: true,
       send: function (raw) { Promise.resolve().then(function () { handleSend(raw); }); },
+      // the same corner buttons as the original popover: 在侧栏打开 (when the host has a sidebar) and × (only inside the popover)
+      onClose: closable ? function () { send({ kind: 'close' }); } : undefined,
+      openPane: canOpenPane ? function () {
+        return call('openPane', {}).then(function (reply) {
+          if (!reply || reply.status !== 200) throw new Error((reply && reply.body && reply.body.error) || '打开侧栏失败');
+        });
+      } : undefined,
     });
     watchSize();
     reportSize();
@@ -450,6 +463,7 @@ function compactBridge() {
     } else if (message.kind === 'init' || message.kind === 'session') {
       sessionId = message.sessionId || '';
       title = message.title || '';
+      if (message.kind === 'init') { closable = message.closable === true; canOpenPane = message.openPane === true; }
       if (message.theme) applyTokens(message.theme);
       load();
     } else if (message.kind === 'theme') {
@@ -491,7 +505,6 @@ function errorText(error, fallback) { return (error && error.message) || fallbac
 
 function makeCompactCard(ctx, themeStore, deps) {
   var EmbeddedPage = pluginUi.EmbeddedPage;
-  var Button = pluginUi.Button;
   return function CompactCard(props) {
     var sessionId = props.sessionId ? String(props.sessionId) : '';
     var title = props.title || '会话进度';
@@ -499,28 +512,35 @@ function makeCompactCard(ctx, themeStore, deps) {
     var heightState = React.useState(CARD_START_HEIGHT);
     var height = heightState[0];
     var setHeight = heightState[1];
-    var noteState = React.useState('');
-    var note = noteState[0];
-    var setNote = noteState[1];
-    var live = React.useRef({ sessionId: sessionId, title: title });
-    live.current = { sessionId: sessionId, title: title };
+    var canOpen = Boolean(ctx.workbench && typeof ctx.workbench.open === 'function');
+    var live = React.useRef({ sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened });
+    live.current = { sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened };
     var html = React.useMemo(function () { return composeCompactHtml(deps, themeStore.get()); }, []);
     var post = React.useCallback(function (message) { try { handleRef.current && handleRef.current.post(message); } catch (_error) { /* the page may be gone */ } }, []);
 
     var onMessage = React.useCallback(function (data) {
       if (!data || typeof data !== 'object') return;
       if (data.kind === 'ready') {
-        post({ kind: 'init', sessionId: live.current.sessionId, title: live.current.title, theme: themeStore.get() });
+        post({ kind: 'init', sessionId: live.current.sessionId, title: live.current.title, theme: themeStore.get(), closable: typeof live.current.onClose === 'function', openPane: canOpen });
+      } else if (data.kind === 'close') {
+        if (typeof live.current.onClose === 'function') live.current.onClose();
       } else if (data.kind === 'size') {
         setHeight(clampHeight(data.height));
       } else if (data.kind === 'call') {
+        if (data.op === 'openPane') {
+          var opened = false;
+          try { opened = ctx.workbench.open(CARD_KEY, { sessionId: live.current.sessionId }) === true; } catch (_error) { opened = false; }
+          post({ kind: 'result', id: data.id, response: opened ? { status: 200, body: { ok: true } } : { status: 409, body: { error: '当前设备没有右侧栏' } } });
+          if (opened && typeof live.current.onOpened === 'function') live.current.onOpened();
+          return;
+        }
         var method = data.op === 'card' ? 'getCard' : data.op === 'rpc' ? 'rpc' : '';
         if (!method) { post({ kind: 'result', id: data.id, response: { status: 404, body: { error: 'Not found' } } }); return; }
         ctx.host.call(method, data.args && typeof data.args === 'object' ? data.args : {}).then(
           function (response) { post({ kind: 'result', id: data.id, response: response }); },
           function (error) { post({ kind: 'result', id: data.id, response: { status: 500, body: { error: errorText(error, '操作失败') } } }); });
       }
-    }, [post]);
+    }, [post, canOpen]);
 
     React.useEffect(function () { post({ kind: 'session', sessionId: sessionId, title: title }); }, [sessionId, title, post]);
 
@@ -540,21 +560,9 @@ function makeCompactCard(ctx, themeStore, deps) {
     // light / dark and the accent follow the host page
     React.useEffect(function () { return themeStore.subscribe(function () { post({ kind: 'theme', theme: themeStore.get() }); }); }, [post]);
 
-    var canOpen = Boolean(ctx.workbench && typeof ctx.workbench.open === 'function');
-    var openSidebar = function () {
-      var opened = false;
-      try { opened = ctx.workbench.open(CARD_KEY, { sessionId: live.current.sessionId }); } catch (_error) { opened = false; }
-      if (opened === false) { setNote('当前设备没有右侧栏'); return; }
-      setNote('');
-      if (typeof props.onOpened === 'function') props.onOpened();
-    };
-
-    return h('div', { 'data-progress-card': sessionId, style: { display: 'flex', flexDirection: 'column', width: '100%' } },
-      h('div', { style: { height: height + 'px', width: '100%' } },
-        h(EmbeddedPage, { html: html, title: title, className: 'h-full w-full', onMessage: onMessage, handleRef: handleRef })),
-      canOpen ? h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, padding: '4px 10px 8px' } },
-        note ? h('span', { role: 'status', style: { fontSize: 12, color: 'var(--muted-foreground)' } }, note) : null,
-        h(Button, { type: 'button', variant: 'ghost', size: 'sm', className: 'font-normal', 'data-open-sidebar': sessionId, onClick: openSidebar }, '打开侧栏')) : null);
+    // The frame is the card and nothing else: the shared card draws its own surface, border and corner buttons, as in the original.
+    return h('div', { 'data-progress-card': sessionId, style: { width: PANEL_WIDTH, maxWidth: '100%', height: height + 'px' } },
+      h(EmbeddedPage, { html: html, title: title, className: 'h-full w-full', onMessage: onMessage, handleRef: handleRef }));
   };
 }
 
@@ -565,9 +573,13 @@ function makeCommandCard(deps) {
     var sessionId = props && props.sessionId ? String(props.sessionId) : '';
     var failed = node.status === 'error';
     var message = node.result && typeof node.result.text === 'string' ? node.result.text : '';
-    return h('div', { 'data-things-command': node.id || '', style: { maxWidth: PANEL_WIDTH + 40, overflow: 'hidden', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--card, transparent)' } },
-      failed ? h('div', { role: 'alert', style: { padding: '10px 14px', fontSize: 13, color: 'var(--destructive, #d33)' } }, message || '命令执行失败') : null,
-      sessionId ? h(deps.CompactCard, { sessionId: sessionId, title: '会话进度' }) : h('div', { style: { padding: '10px 14px', fontSize: 13, color: 'var(--muted-foreground)' } }, '请先打开一个会话'));
+    var current = pluginClient.useCurrentSession();
+    // the command ran in the open conversation, so its title is the card's title (the original shows the session title, not a label)
+    var title = current && current.id && String(current.id) === sessionId && current.title ? String(current.title) : '会话进度';
+    // no wrapper: the card is the surface, like the card in the original popover (only 在侧栏打开 in its corner, no ×)
+    return h('div', { 'data-things-command': node.id || '', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+      failed ? h('div', { role: 'alert', style: { fontSize: 13, color: 'var(--destructive, #d33)' } }, message || '命令执行失败') : null,
+      sessionId ? h(deps.CompactCard, { sessionId: sessionId, title: title }) : h('div', { style: { fontSize: 13, color: 'var(--muted-foreground)' } }, '请先打开一个会话'));
   };
 }
 

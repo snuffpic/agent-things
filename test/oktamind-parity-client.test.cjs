@@ -100,10 +100,10 @@ test('the ring is a button that stops every click-like event, so the session row
   assert.ok(root.find(node => node.type === 'PopoverTrigger' && node.props.asChild === true && node.children.includes(button)));
 });
 
-test('clicking the ring opens the Popover with the compact card and an "打开侧栏" button; events inside the panel are stopped too; opening the sidebar closes it', async () => {
+test('clicking the ring opens a Popover that is only the card: no padding, border or background of its own, the card width, the original lift', async () => {
   const t = setup();
   t.emit('summary', { items: { s1: item('unfinished', 25) } });
-  const root = t.mount(t.h(t.component('sidebar.session.row.leading'), { sessionId: 's1' }));
+  const root = t.mount(t.h(t.component('sidebar.session.row.leading'), { sessionId: 's1', title: 'OROS项目代码与功能解析' }));
   assert.equal(root.find(byProp('data-progress-panel')), null, 'closed: no panel');
   assert.equal(t.pages.length, 0, 'and no embedded page is loaded for a ring nobody clicked');
 
@@ -116,37 +116,49 @@ test('clicking the ring opens the Popover with the compact card and an "打开�
     assert.equal(event.stopped, true, `${handler} inside the panel does not reach the row`);
   }
   assert.equal(panel.props.side, 'right');
+  const style = panel.props.style;
+  assert.deepEqual([style.width, style.padding, style.border, style.background, style.borderRadius], [340, 0, 0, 'transparent', 20], 'the popover adds no container around the card');
+  assert.match(style.boxShadow, /0 16px 54px/, 'dark: the original panel shadow');
+  assert.equal(root.find(byProp('data-progress-card', 's1')).props.style.width, 340, 'the frame is exactly the card width (no strip beside it)');
+  assert.equal(findAll(root.tree(), node => node.type === 'Button').length, 0, 'no footer button: 在侧栏打开 and × are the card\'s own corner buttons');
   assert.equal(t.pages.length, 1, 'the compact card is an embedded page');
   assert.match(t.pages[0].html, /function installCodexSessionStatus/, 'it carries the shared card renderer');
   assert.match(t.pages[0].html, /createPresentation/, 'and the shared presentation rules');
 
-  const openButton = root.find(byProp('data-open-sidebar', 's1'));
-  assert.equal(textOf(openButton), '打开侧栏');
-  assert.equal(openButton.props.variant, 'ghost');
-  assert.match(openButton.props.className, /font-normal/, 'no bold');
-  openButton.props.onClick(fakeEvent());
+  const page = t.pages[0];
+  page.onMessage({ kind: 'ready' });
+  const init = page.posted.at(-1);
+  assert.deepEqual([init.kind, init.sessionId, init.title, init.closable, init.openPane], ['init', 's1', 'OROS项目代码与功能解析', true, true], 'the row title is the card title; the card shows × and 在侧栏打开');
+
+  page.onMessage({ kind: 'call', id: 9, op: 'openPane', args: {} });
   assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }], 'contract H3: ctx.workbench.open(key, { sessionId }) with the key of the registered card');
   assert.equal(t.descriptor('sidebar.right.pane.tab').key, 'progress', 'the key opened is the key registered');
-  assert.equal(root.find(byProp('data-progress-panel')), null, 'the panel closes after the card is opened');
+  assert.deepEqual(page.posted.find(m => m.kind === 'result' && m.id === 9).response, { status: 200, body: { ok: true } });
+  assert.equal(root.find(byProp('data-progress-panel')), null, 'the panel closes after the card is opened in the sidebar');
+
+  root.find(node => node.type === 'Popover').props.onOpenChange(true);
+  t.pages.at(-1).onMessage({ kind: 'close' });
+  assert.equal(root.find(byProp('data-progress-panel')), null, 'the card\'s × closes the popover');
 });
 
-test('when the workbench cannot open (no sidebar on a phone) the panel stays and says so; a host without ctx.workbench shows no button', async () => {
+test('light mode uses the original light shadow; when the workbench cannot open (no sidebar on a phone) the card is told why and the panel stays; a host without ctx.workbench offers no 在侧栏打开', async () => {
   const phone = setup();
-  setup.openResult = false;
+  phone.ctx.workbench.open = (key, options) => { phone.opened.push({ key, options }); return false; };
   phone.emit('summary', { items: { s1: item('unfinished', 25) } });
   const root = phone.mount(phone.h(phone.component('sidebar.session.row.leading'), { sessionId: 's1' }));
   root.find(node => node.type === 'Popover').props.onOpenChange(true);
-  setup.openResult = false;
-  root.find(byProp('data-open-sidebar')).props.onClick(fakeEvent());
+  const page = phone.pages[0];
+  page.onMessage({ kind: 'call', id: 4, op: 'openPane', args: {} });
+  assert.deepEqual(page.posted.find(m => m.kind === 'result' && m.id === 4).response, { status: 409, body: { error: '当前设备没有右侧栏' } });
   assert.ok(root.find(byProp('data-progress-panel')), 'still open');
-  assert.match(textOf(root.tree()), /当前设备没有右侧栏/);
-  setup.openResult = true;
 
   const old = setup({ withWorkbench: false });
   old.emit('summary', { items: { s1: item('unfinished', 25) } });
   const oldRoot = old.mount(old.h(old.component('sidebar.session.row.leading'), { sessionId: 's1' }));
   oldRoot.find(node => node.type === 'Popover').props.onOpenChange(true);
-  assert.equal(oldRoot.find(byProp('data-open-sidebar')), null);
+  old.pages[0].onMessage({ kind: 'ready' });
+  assert.equal(old.pages[0].posted.at(-1).openPane, false);
+  assert.equal(old.pages[0].posted.at(-1).title, '会话进度', 'a row without a title falls back to the label');
 });
 
 test('a host without Popover still gets a ring that stops events and opens the workbench card', async () => {
@@ -162,17 +174,24 @@ test('a host without Popover still gets a ring that stops events and opens the w
 });
 
 // ── 2. The /things card ─────────────────────────────────────────────────────────────────────────────────────────────
-test('the /things command view is registered under the key "things" and renders the compact card with an open-sidebar button', async () => {
+test('the /things command view is registered under the key "things" and is the bare card: no wrapper border, the session title, 在侧栏打开 in its corner and no ×', async () => {
   const t = setup();
   const descriptor = t.descriptor('conversation.chat.commandview');
   assert.equal(descriptor.key, 'things', 'contract H4: the slot is keyed by the command name');
   const View = t.component('conversation.chat.commandview');
-  const root = t.mount(t.h(View, { sessionId: 's7', node: { id: 'n1', name: 'things', rawInput: '', status: 'done', result: { kind: 'success', text: '当前进度 40%' }, createdAt: 1 } }));
-  assert.ok(root.find(byProp('data-things-command', 'n1')));
-  assert.ok(root.find(byProp('data-progress-card', 's7')), 'the compact card is inside');
+  const root = t.mount(t.h(View, { sessionId: 's1', node: { id: 'n1', name: 'things', rawInput: '', status: 'done', result: { kind: 'success', text: '当前进度 40%' }, createdAt: 1 } }));
+  const wrapper = root.find(byProp('data-things-command', 'n1'));
+  assert.ok(wrapper);
+  for (const key of ['border', 'background', 'borderRadius', 'maxWidth']) assert.equal(key in wrapper.props.style, false, `no ${key} around the card`);
+  assert.ok(root.find(byProp('data-progress-card', 's1')), 'the compact card is inside');
+  assert.equal(findAll(root.tree(), node => node.type === 'Button').length, 0, 'no footer button');
   assert.equal(t.pages.length, 1);
-  root.find(byProp('data-open-sidebar', 's7')).props.onClick(fakeEvent());
-  assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's7' } }]);
+  t.pages[0].onMessage({ kind: 'ready' });
+  const init = t.pages[0].posted.at(-1);
+  assert.deepEqual([init.title, init.closable, init.openPane], ['会话一', false, true], 'title of the open session; in the conversation the card has no ×');
+  t.pages[0].onMessage({ kind: 'call', id: 2, op: 'openPane', args: {} });
+  assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }]);
+  assert.ok(root.find(byProp('data-progress-card', 's1')), 'the card stays in the conversation after opening the sidebar');
 
   const failed = t.mount(t.h(View, { sessionId: 's7', node: { id: 'n2', status: 'error', result: { kind: 'error', text: '请先打开一个会话再使用 /things' } } }));
   assert.match(textOf(failed.find(byProp('role', 'alert'))), /请先打开一个会话/);
@@ -186,7 +205,7 @@ test('the card page asks the host half through getCard / rpc, answers its messag
   const View = t.component('conversation.chat.commandview');
   const root = t.mount(t.h(View, { sessionId: 's1', node: { id: 'n', status: 'done' } }));
   const page = t.pages[0];
-  assert.equal(page.title, '会话进度');
+  assert.equal(page.title, '会话一', 'the open session\'s title, as the original card shows it');
 
   page.onMessage({ kind: 'ready' });
   assert.equal(page.posted.at(-1).kind, 'init');
@@ -201,9 +220,9 @@ test('the card page asks the host half through getCard / rpc, answers its messag
   assert.deepEqual(page.posted.filter(m => m.kind === 'result').map(m => [m.id, m.response.status]).sort((a, b) => a[0] - b[0]), [[1, 200], [2, 200], [3, 404]]);
 
   page.onMessage({ kind: 'size', height: 9999 });
-  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).children[0].props.style), /"height":"560px"/, 'the frame follows the page height, within limits');
+  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"560px"/, 'the frame follows the page height, within limits');
   page.onMessage({ kind: 'size', height: 310 });
-  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).children[0].props.style), /"height":"310px"/);
+  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"310px"/);
 
   const before = page.posted.length;
   t.emit('session', { sessionId: 'someone-else', session: {} });
@@ -443,6 +462,34 @@ test('page: says ready, loads the card for the session, mounts the shared render
   page.container.height = 250;
   page.intervals.forEach(fn => fn());
   assert.equal(page.posted.filter(message => message.kind === 'size').at(-1).height, 250, 'and again when it changes');
+});
+
+test('page: the corner buttons are passed to the shared card only when the host offers them; × posts close, 在侧栏打开 asks the host and fails with its reason', async () => {
+  const t = setup();
+  const mountWith = async (init) => {
+    const page = runCompactBridge(t);
+    page.send({ kind: 'init', sessionId: 's1', title: '会话一', theme, ...init });
+    const call = page.posted.find(message => message.kind === 'call');
+    page.send({ kind: 'result', id: call.id, response: { status: 200, body: { key: 'k', session: {}, snapshot: { revision: 1, records: {} } } } });
+    await settle();
+    return page;
+  };
+  const bare = await mountWith({});
+  assert.equal(bare.created[0].options.onClose, undefined, 'no ×');
+  assert.equal(bare.created[0].options.openPane, undefined, 'no 在侧栏打开');
+
+  const popover = await mountWith({ closable: true, openPane: true });
+  const options = popover.created[0].options;
+  options.onClose();
+  assert.deepEqual(popover.posted.at(-1), { kind: 'close' });
+  const opening = options.openPane({ key: 'k' });
+  const ask = popover.posted.at(-1);
+  assert.deepEqual([ask.kind, ask.op], ['call', 'openPane']);
+  popover.send({ kind: 'result', id: ask.id, response: { status: 200, body: { ok: true } } });
+  await opening;
+  const refused = options.openPane({ key: 'k' });
+  popover.send({ kind: 'result', id: popover.posted.at(-1).id, response: { status: 409, body: { error: '当前设备没有右侧栏' } } });
+  await assert.rejects(refused, /当前设备没有右侧栏/, 'the shared card shows the reason under its buttons');
 });
 
 test('page: the card\'s messages become host calls and the replies go back into the card; bookkeeping messages need no round trip', async () => {

@@ -1501,12 +1501,16 @@ function installCodexSessionStatus(version, restored, embedded) {
         :host(:not([data-color-mode=dark])) .meter::after{background:color-mix(in srgb,var(--mark) 85%,#000)}
       }
     `, shadow);
+    if (embedded) element('style', '.shell.no-close .open-pane{right:12px}.shell.no-close.has-open-pane .title-heading{margin-right:28px}', shadow);
     if (embedded) element('style', '.shell,:host([data-color-mode=light]) .shell,:host(:not([data-color-mode=dark])) .shell{box-shadow:none}.shell{position:relative;max-width:100%;max-height:none}.panel-body{overflow:visible}', shadow);
     const shell = element('div', null, shadow, 'shell');
     shell.setAttribute('role', embedded ? 'region' : 'dialog'); shell.setAttribute('aria-label', S('panelAriaPattern', { title: entry.title }));
-    const close = embedded ? null : element('button', '×', shell, 'close'); close?.setAttribute('aria-label', S('close'));
-    // 宿主支持时，在关闭按钮左侧提供「在侧栏打开」：把卡片交给宿主的常驻侧栏面板。
-    const openPane = harness?.openPane ? element('button', null, shell, 'open-pane') : null;
+    // 嵌入的卡片默认没有关闭按钮；宿主把卡片放进自己的弹层时传 onClose，右上角照样有关闭。
+    const close = embedded && typeof embedded.onClose !== 'function' ? null : element('button', '×', shell, 'close'); close?.setAttribute('aria-label', S('close'));
+    if (!close) shell.classList.add('no-close');
+    // 宿主支持时，在关闭按钮左侧提供「在侧栏打开」：把卡片交给宿主的常驻侧栏面板（嵌入时由宿主传 openPane）。
+    const embeddedOpenPane = embedded && typeof embedded.openPane === 'function' ? embedded.openPane : null;
+    const openPane = harness?.openPane || embeddedOpenPane ? element('button', null, shell, 'open-pane') : null;
     let openPaneTip = null;
     if (openPane) {
       shell.classList.add('has-open-pane'); openPane.setAttribute('aria-label', S('openInSidebar'));
@@ -1959,10 +1963,14 @@ function installCodexSessionStatus(version, restored, embedded) {
     submit.onclick = async () => { if (await save({}, false, target)) target.setView('overview'); };
     progress.onkeydown = event => { if (event.key === 'Enter') submit.click(); };
     clear.onclick = async () => { if (await save({}, true, target)) target.setView('overview'); };
-    if (close) close.onclick = () => closePanel();
+    if (close) close.onclick = () => { if (embedded) embedded.onClose(); else closePanel(); };
     if (openPane) openPane.onclick = async () => {
       openPane.disabled = true; analysisMessage.textContent = '';
-      try { await harness.openPane({ entry, request: target.request }); if (panel === target) closePanel(); }
+      // 嵌入时卡片留在原处（弹层由宿主收起，会话流里的卡片本来就该留着）
+      try {
+        if (embeddedOpenPane) { await embeddedOpenPane({ key: entry.key }); if (panel === target) openPane.disabled = false; }
+        else { await harness.openPane({ entry, request: target.request }); if (panel === target) closePanel(); }
+      }
       catch (error) { if (panel === target) { openPane.disabled = false; analysisMessage.textContent = error.message; } }
     };
     // 完整子树与主题属性就绪后一次性挂载进文档，杜绝首帧按默认暗底渲染后再切浅色的闪烁。

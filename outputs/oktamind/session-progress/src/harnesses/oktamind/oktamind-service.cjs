@@ -282,10 +282,14 @@ class OktamindProgressService {
           progress = state === 'unstarted' ? 0 : state === 'completed' ? 100 : (currentProgress || 50);
         }
         save({ state, progress, note: current?.note || '' });
-      } else if (text && !['show', 'status', '查看', '状态'].includes(lower)) {
+      } else if (/^(?:note|备注)\s+/i.test(text)) {
         const note = text.replace(/^(?:note|备注)\s+/i, '').slice(0, 4000);
         const state = current?.state && current.state !== 'unstarted' ? current.state : 'unfinished';
         save({ state, progress: current?.state && current.state !== 'unstarted' ? currentProgress : 50, note });
+      } else if (text && !['show', 'status', '查看', '状态'].includes(lower)) {
+        // Free text goes to the model with the skill (the host forwards it); reaching here means a host without forwarding.
+        // Never store it as the note: that silently overwrote the user's note with an instruction.
+        return { kind: 'error', text: `看不懂“${text.slice(0, 40)}”：可用 analyze、0-100、done、clear、note 备注；想让模型处理，请直接在对话里说` };
       }
       const session = this.sidebarSession(sessionId);
       return { kind: 'success', text: session.progress === null ? '当前会话还没有进度记录' : `当前进度 ${session.progress}%，已完成 ${session.completedTasks} / ${session.totalTasks} 项` };

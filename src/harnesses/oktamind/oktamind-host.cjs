@@ -32,8 +32,12 @@ const SETTINGS_FILE = 'analysis-settings.json';
 const ANALYSIS_TIMEOUT_MS = 180000;
 const MAX_AGENT_ID_LENGTH = 200;
 const MAX_LABEL_LENGTH = 120;
-const COMMAND_HINT = 'analyze · 0-100 · done · clear · 备注';
-const COMMAND_DESCRIPTION = '查看当前会话的进度卡片；analyze 更新进度，0-100 或 done 设置进度，clear 清除，其余文字记为备注';
+const COMMAND_HINT = '想让模型做什么，或 analyze · 0-100 · done · clear · note 备注';
+const COMMAND_DESCRIPTION = '查看当前会话的进度卡片；后面写一句话会带上进度技能发给模型，analyze、0-100、done、clear、note 备注在本地直接执行';
+// These arguments run locally (0 ms, no model, not in the context); anything else is sent to the model with the skill, as Claude Code
+// does for `/skill text`. Keep in step with OktamindProgressService.handleCommand.
+const COMMAND_LOCAL_ARGS = '(?:|show|status|查看|状态|analy[sz]e|分析|clear|reset|清除|清空|\\d{1,3}%?|done|completed|unfinished|unstarted|(?:note|备注)\\s+[\\s\\S]+)';
+const SKILL_NAME = 'session-progress';
 
 const DEBOUNCE_MS = 80;
 const POLL_MS = 1500;
@@ -289,6 +293,7 @@ exports.apply = (ctx) => {
     description: COMMAND_DESCRIPTION,
     input: { hint: COMMAND_HINT },
     view: true,
+    forward: { local: COMMAND_LOCAL_ARGS, skill: SKILL_NAME },
     handler: async (invocation) => {
       const result = open().handleCommand(invocation?.sessionId, invocation?.rawInput, {
         analyze: (sessionId) => startAnalysis({ sessionId, userAction: invocation?.userAction }),

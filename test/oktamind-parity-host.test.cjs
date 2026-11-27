@@ -66,13 +66,19 @@ test('/things arguments: 0-100, done, note, clear and unknown words behave like 
     await host.runCommand('things', '75%', 's1');
     assert.equal((await read()).progress, 75, 'a trailing percent sign is accepted');
 
-    await host.runCommand('things', '先把登录页做完', 's1');
+    await host.runCommand('things', 'note 先把登录页做完', 's1');
     session = await read();
-    assert.equal(session.note, '先把登录页做完', 'free text is saved as the note');
+    assert.equal(session.note, '先把登录页做完', 'a leading "note" is not part of the text');
     assert.equal(session.progress, 75, 'and does not move the progress');
 
-    await host.runCommand('things', 'note 加上验证码', 's1');
-    assert.equal((await read()).note, '加上验证码', 'a leading "note" is not part of the text');
+    // Free text is the model's job (OKtaMind forwards it with the skill); a host without forwarding gets a hint, never a clobbered note
+    const free = await host.runCommand('things', '更新一下最新进度', 's1');
+    assert.equal(free.kind, 'error');
+    assert.match(free.text, /note 备注/);
+    assert.equal((await read()).note, '先把登录页做完', 'free text does not overwrite the note');
+
+    await host.runCommand('things', '备注 加上验证码', 's1');
+    assert.equal((await read()).note, '加上验证码', 'the Chinese prefix works too');
 
     await host.runCommand('things', 'done', 's1');
     session = await read();
@@ -92,6 +98,25 @@ test('/things arguments: 0-100, done, note, clear and unknown words behave like 
     assert.equal((await host.runCommand('things', '40', null)).kind, 'error', 'a command needs a session');
     assert.ok(host.take('summary').length >= 1, 'writes made by the command reach the row rings');
     assert.equal(host.sideAsk.calls.length, 0);
+  } finally { cleanup(); }
+});
+
+test('/things forwards free text: the local pattern covers exactly the arguments the handler runs locally', async () => {
+  const { host, cleanup } = startHost();
+  try {
+    await waitFor(() => host.commands.get('things'));
+    const { forward } = host.commands.get('things');
+    assert.equal(forward.skill, 'session-progress', 'the forwarded line carries this plugin\'s own skill');
+    // OKtaMind anchors the pattern and matches the trimmed argument case-insensitively
+    const local = new RegExp(`^(?:${forward.local})$`, 'iu');
+    for (const args of ['', 'show', '状态', 'analyze', 'ANALYSE', '分析', 'clear', '清空', '40', '75%', '120', 'done', 'unstarted', 'note 明天继续', '备注 x']) {
+      assert.equal(local.test(args), true, `runs locally: "${args}"`);
+    }
+    for (const args of ['更新一下最新进度', 'note', 'done 了吗', '1234', '40 个任务', '看看还剩什么']) {
+      assert.equal(local.test(args), false, `goes to the model: "${args}"`);
+      assert.equal((await host.runCommand('things', args, 's1')).kind, 'error', `and the handler would not accept it either: "${args}"`);
+    }
+    assert.ok(!/[。.]$/.test(host.commands.get('things').input.hint), 'guidance text has no full stop at the end');
   } finally { cleanup(); }
 });
 

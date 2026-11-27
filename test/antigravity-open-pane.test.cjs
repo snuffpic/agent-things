@@ -275,9 +275,12 @@ test('跨会话切换 + Level 2：切换会话后通过 sidecarPool + Redux + ro
       targetUrl: `http://127.0.0.1:4100/sidecar?conversationId=${targetConv}`,
     }]);
     assert.equal(dispatches[0].type, 'sidePanelV2/setContent');
+    assert.deepEqual(dispatches[0].payload.panelScope, { kind: 'cascadeId', cascadeId: targetConv });
     assert.deepEqual(dispatches[0].payload.treeId, { kind: 'cascadeId', cascadeId: targetConv });
     assert.equal(dispatches[0].payload.tabId, 'sidecar__things/things_board__/');
     assert.equal(dispatches[1].type, 'sidePanel/setSidePanelOpen');
+    assert.deepEqual(dispatches[1].payload.panelScope, { kind: 'cascadeId', cascadeId: targetConv });
+    assert.deepEqual(dispatches[1].payload.treeId, { kind: 'cascadeId', cascadeId: targetConv });
     assert.equal(dispatches[1].payload.isOpen, true);
     assert.equal(routerSearchUpdates[0].query.tab, 'sidecar__things/things_board__/');
     assert.equal(routerSearchUpdates[0].replace, true);
@@ -521,6 +524,89 @@ test('侧边栏已打开或具备 setIframeSrc 时零重载打开/唤醒，不�
       key: `http://127.0.0.1:4100/sidecar?conversationId=${convId}`,
       url: `http://127.0.0.1:4100/sidecar?conversationId=${convId}`,
     }]);
+  } finally {
+    env.dispose?.();
+  }
+});
+
+test('Antigravity 2.35.2 严格 panelScope reducer 行为：缺 panelScope 抛 TypeError 时应成功派发打开侧栏', async () => {
+  const convId = 'conv-2352-panel-scope';
+  const state = {
+    sidePanel: { conversationPanes: {} },
+    sidePanelV2: { conversationPanes: {} },
+  };
+  const store = {
+    getState: () => state,
+    dispatch(action) {
+      // 模拟 Antigravity 2.35.2：reducer 严格读取 payload.panelScope.kind，若缺则抛 TypeError
+      const scope = action.payload.panelScope;
+      const scopeKind = scope.kind;
+      assert.equal(scopeKind, 'cascadeId');
+      const id = scope.cascadeId;
+      if (action.type === 'sidePanelV2/setContent') {
+        state.sidePanelV2.conversationPanes[id] = { activeTabId: action.payload.tabId };
+      } else if (action.type === 'sidePanel/setSidePanelOpen') {
+        state.sidePanel.conversationPanes[id] = {
+          ...(state.sidePanel.conversationPanes[id] || {}),
+          isPaneOpen: action.payload.isOpen,
+        };
+      }
+    },
+  };
+  const ext = {
+    provider: { getState: () => [createDescriptor()] },
+    resolveSidecarUrl: base => base,
+  };
+  const rootFiber = createFiberChain({
+    store,
+    ext,
+    sidecarPool: { setIframeSrc: () => {} },
+  });
+
+  const env = createHarnessTestEnv({ convId, rootFiber });
+  try {
+    const res = await env.harness.openPane({ entry: { threadId: convId } });
+    assert.deepEqual(res, { ok: true, method: 'reduxStore', conversationId: convId });
+    assert.equal(state.sidePanel.conversationPanes[convId]?.isPaneOpen, true);
+    assert.equal(state.sidePanelV2.conversationPanes[convId]?.activeTabId, 'sidecar__things/things_board__/');
+  } finally {
+    env.dispose?.();
+  }
+});
+
+test('Redux 派发异常降级兜底：store.dispatch 抛错时不中断并降级到 onSidecarLinkClick/domFallback', async () => {
+  const convId = 'conv-dispatch-fallback';
+  const state = {
+    sidePanel: { conversationPanes: {} },
+    sidePanelV2: { conversationPanes: {} },
+  };
+  const store = {
+    getState: () => state,
+    dispatch() {
+      throw new TypeError("Cannot read properties of undefined (reading 'kind')");
+    },
+  };
+  const ext = {
+    provider: { getState: () => [createDescriptor()] },
+    resolveSidecarUrl: base => base,
+  };
+  const linkCalls = [];
+  const rootFiber = createFiberChain({
+    store,
+    ext,
+    sidecarPool: { setIframeSrc: () => {} },
+    onSidecarLinkClick: id => {
+      linkCalls.push(id);
+      state.sidePanel.conversationPanes[convId] = { isPaneOpen: true, activeTabId: 'sidecar__things/things_board__/' };
+      state.sidePanelV2.conversationPanes[convId] = { activeTabId: 'sidecar__things/things_board__/' };
+    },
+  });
+
+  const env = createHarnessTestEnv({ convId, rootFiber });
+  try {
+    const res = await env.harness.openPane({ entry: { threadId: convId } });
+    assert.deepEqual(linkCalls, ['things/things_board']);
+    assert.deepEqual(res, { ok: true, method: 'onSidecarLinkClick', conversationId: convId });
   } finally {
     env.dispose?.();
   }

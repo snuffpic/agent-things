@@ -323,6 +323,11 @@
   }
 
   function openViaReduxBridge(bridge, descriptor, activeConvId, { avoidReload = true } = {}) {
+    const st = bridge.store.getState();
+    const panelScope = activeConvId
+      ? { kind: 'cascadeId', cascadeId: activeConvId }
+      : (st?.sidePanel?.homePane !== undefined || st?.sidePanelV2?.homePane !== undefined ? { kind: 'home' } : null);
+    if (!panelScope) return false;
     const targetUrl = buildConversationSidecarUrl(descriptor.baseViewUrl, activeConvId);
     if (avoidReload && typeof bridge.sidecarPool?.setIframeSrc === 'function') {
       bridge.sidecarPool.setIframeSrc(targetUrl, targetUrl);
@@ -331,13 +336,12 @@
     } else if (typeof bridge.sidecarPool?.setIframeSrc === 'function') {
       bridge.sidecarPool.setIframeSrc(targetUrl, targetUrl);
     }
-    const treeId = activeConvId ? { kind: 'cascadeId', cascadeId: activeConvId } : { kind: 'home' };
-    const st = bridge.store.getState();
     const setContentType = st?.sidePanelV2 ? 'sidePanelV2/setContent' : 'sidePanel/setContent';
     bridge.store.dispatch({
       type: setContentType,
       payload: {
-        treeId,
+        panelScope,
+        treeId: panelScope,
         content: {
           type: 'sidecarView',
           sidecarView: {
@@ -352,7 +356,7 @@
     });
     bridge.store.dispatch({
       type: 'sidePanel/setSidePanelOpen',
-      payload: { treeId, isOpen: true },
+      payload: { panelScope, treeId: panelScope, isOpen: true },
     });
     if (typeof bridge.router?.navigate === 'function') {
       try {
@@ -362,6 +366,7 @@
         });
       } catch (_) {}
     }
+    return true;
   }
 
   async function tryOpenViaDomFallback() {
@@ -442,7 +447,7 @@
       }
 
       if (descriptor && bridge.store?.dispatch && typeof bridge.sidecarPool?.setIframeSrc === 'function') {
-        openViaReduxBridge(bridge, descriptor, activeConvId, { avoidReload: true });
+        try { openViaReduxBridge(bridge, descriptor, activeConvId, { avoidReload: true }); } catch (_) {}
         await waitMs(80);
         if (isThingsSidecarOpen(bridge.store, activeConvId)) {
           syncSidecarConversation(activeConvId);
@@ -451,7 +456,7 @@
       }
 
       if (bridge.onSidecarLinkClick) {
-        bridge.onSidecarLinkClick(THINGS_SIDECAR_ID);
+        try { bridge.onSidecarLinkClick(THINGS_SIDECAR_ID); } catch (_) {}
         await waitMs(80);
         if (isThingsSidecarOpen(bridge.store, activeConvId)) {
           syncSidecarConversation(activeConvId);
@@ -460,7 +465,7 @@
       }
 
       if (descriptor && bridge.store?.dispatch) {
-        openViaReduxBridge(bridge, descriptor, activeConvId, { avoidReload: false });
+        try { openViaReduxBridge(bridge, descriptor, activeConvId, { avoidReload: false }); } catch (_) {}
         await waitMs(80);
         if (isThingsSidecarOpen(bridge.store, activeConvId)) {
           syncSidecarConversation(activeConvId);

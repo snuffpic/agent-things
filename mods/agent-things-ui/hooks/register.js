@@ -226,7 +226,7 @@ async function initialize($) {
 export function register(on) {
   on('session.start', async ($, e, next) => {
     await initialize($);
-    await $.command.register({ name: 'things', description: t('cardCommandDescription'), immediate: true });
+    await $.command.register({ name: 'things', description: t('cardCommandDescription'), argumentHint: t('cardCommandHint'), immediate: true });
     if (paneRequested || await $.store.get(PINNED)) { seen = true; paneRequested = false; void $.ui.open({ id: PANE, title: PANE_TITLE }); }
     void watchChanges($);
     // 账本同步由 watchChanges 负责；这里跟进升级进度与长会话周期重查。
@@ -238,7 +238,7 @@ export function register(on) {
     });
     return next(e);
   });
-  on('command.run', { command: 'things' }, async ($) => {
+  on('command.run', { command: 'things' }, async ($, e) => {
     await ensureContext($);
     seen = true;
     const pending = startRefresh($);
@@ -246,7 +246,13 @@ export function register(on) {
       loading = true;
       await raceWithin($, pending, FIRST_PAINT_WAIT_MS);
     }
-    return { text: t('cardCommandReply') };
+    // `/things 一句话`：卡片先按当前状态显示；这句话作为用户自己的话交给模型（正在回答时等这一轮结束），
+    // 模型按 agent-things 技能调 session_status 写入后，watchChanges 收到账本变化，卡片随之重画。
+    const ask = typeof e?.args === 'string' ? e.args.trim() : '';
+    if (!ask) return { text: t('cardCommandReply') };
+    // 命令的钩子里不能直接提交（会等着自己占住的这一轮）：钩子返回后再交出去
+    $.clock.after(0, () => $.prompt.submit({ text: ask, asUser: true }).catch(() => $.ui.toast(t('cardCommandSendFailed'))));
+    return { text: t('cardCommandReply'), context: [t('cardCommandModelNote')] };
   });
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE && e.origin.kind === 'person') await $.store.set(PINNED, false).catch(() => {});

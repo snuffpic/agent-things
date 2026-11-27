@@ -311,3 +311,36 @@ test('after the background drops the wait, the card re-reads once on reconnect a
   expect(state.calls.findLast(call => call.action === 'watch').since).toBe(15);
   await ui.unmount();
 });
+test('/things with a sentence shows the card now, hands the sentence to the model as the user, and redraws when the model writes', async ($, on) => {
+  const state = setup(on);
+  const submitted: any[] = [];
+  on('prompt.submit', ($, e) => { submitted.push(e); return { text: e.text }; });
+  await $.session.start({ surface: 'desktop', cwd: '/project', isInteractive: true });
+  const result = await $.command.run({ command: 'things', args: '  更新一下最新进度 ' });
+  expect(result.text).toBe('Agent Things · 会话任务进度');
+  expect(result.context?.length).toBe(1);
+  expect(result.context?.[0]).toContain('session_status');
+  await state.clock.settle();
+  expect(submitted.length).toBe(1);
+  expect(submitted[0].text).toBe('更新一下最新进度');
+  expect(submitted[0].origin).toEqual({ kind: 'plugin', name: 'agent-things-ui', asUser: true });
+  // The card is drawn from the current ledger right away
+  const ui = await $.ui.mount(CARD);
+  expect(JSON.stringify(await ui.drawn())).toContain('"alt":"33%"');
+  // The model writes through MCP: the ledger changes and the card redraws without another command
+  state.value.revision = 9; state.value.record = { ...state.value.record, revision: 9, progress: 80 };
+  state.wake({ changed: true }); await state.clock.settle();
+  expect(JSON.stringify(await ui.drawn())).toContain('"alt":"80%"');
+  await ui.unmount();
+});
+test('bare /things stays local: card only, nothing sent to the model and no note left for it', async ($, on) => {
+  setup(on);
+  const submitted: any[] = [];
+  on('prompt.submit', ($, e) => { submitted.push(e); return { text: e.text }; });
+  await $.session.start({ surface: 'desktop', cwd: '/project', isInteractive: true });
+  for (const args of ['', '   ']) {
+    const result = await $.command.run({ command: 'things', args });
+    expect(result.context).toBeUndefined();
+  }
+  expect(submitted.length).toBe(0);
+});

@@ -41,7 +41,7 @@ test('/things is registered as a view command with an argument hint and no model
     const command = host.commands.get('things');
     assert.equal(command.view, true, 'contract H4: the host renders it as a node, not as a message to the model');
     assert.equal(typeof command.input.hint, 'string');
-    assert.ok(command.input.hint.includes('analyze'));
+    assert.match(command.input.hint, /模型/);
     assert.ok(!/[。.]$/.test(command.description), 'guidance text has no full stop at the end');
     const shown = await host.runCommand('things', '', 's1');
     assert.equal(shown.kind, 'success');
@@ -50,94 +50,30 @@ test('/things is registered as a view command with an argument hint and no model
   } finally { cleanup(); }
 });
 
-test('/things arguments: 0-100, done, note, clear and unknown words behave like the DSH adapter', async () => {
-  const { host, cleanup } = startHost();
-  try {
-    await waitFor(() => host.commands.get('things'));
-    const read = async () => (await host.call('getSession', { sessionId: 's1' })).body.session;
-    assert.equal((await host.runCommand('things', '', 's1')).text, '当前会话还没有进度记录');
-
-    const forty = await host.runCommand('things', '40', 's1');
-    assert.equal(forty.kind, 'success');
-    let session = await read();
-    assert.deepEqual([session.state, session.progress], ['unfinished', 40]);
-    assert.match(forty.text, /40%/);
-
-    await host.runCommand('things', '75%', 's1');
-    assert.equal((await read()).progress, 75, 'a trailing percent sign is accepted');
-
-    await host.runCommand('things', 'note 先把登录页做完', 's1');
-    session = await read();
-    assert.equal(session.note, '先把登录页做完', 'a leading "note" is not part of the text');
-    assert.equal(session.progress, 75, 'and does not move the progress');
-
-    // Free text is the model's job (OKtaMind forwards it with the skill); a host without forwarding gets a hint, never a clobbered note
-    const free = await host.runCommand('things', '更新一下最新进度', 's1');
-    assert.equal(free.kind, 'error');
-    assert.match(free.text, /note 备注/);
-    assert.equal((await read()).note, '先把登录页做完', 'free text does not overwrite the note');
-
-    await host.runCommand('things', '备注 加上验证码', 's1');
-    assert.equal((await read()).note, '加上验证码', 'the Chinese prefix works too');
-
-    await host.runCommand('things', 'done', 's1');
-    session = await read();
-    assert.deepEqual([session.state, session.progress], ['completed', 100]);
-
-    await host.runCommand('things', '0', 's1');
-    assert.deepEqual([(await read()).state, (await read()).progress], ['unstarted', 0]);
-
-    await host.runCommand('things', '120', 's1');
-    assert.equal((await read()).progress, 100, 'out of range is clamped');
-
-    const cleared = await host.runCommand('things', 'clear', 's1');
-    assert.equal(cleared.kind, 'success');
-    session = await read();
-    assert.deepEqual([session.state, session.progress], ['unstarted', null]);
-
-    assert.equal((await host.runCommand('things', '40', null)).kind, 'error', 'a command needs a session');
-    assert.ok(host.take('summary').length >= 1, 'writes made by the command reach the row rings');
-    assert.equal(host.sideAsk.calls.length, 0);
-  } finally { cleanup(); }
-});
-
-test('/things forwards free text: the local pattern covers exactly the arguments the handler runs locally', async () => {
+test('/things has two uses: bare shows the card locally, a sentence goes to the model with the skill; the handler never writes', async () => {
   const { host, cleanup } = startHost();
   try {
     await waitFor(() => host.commands.get('things'));
     const { forward } = host.commands.get('things');
     assert.equal(forward.skill, 'session-progress', 'the forwarded line carries this plugin\'s own skill');
-    // OKtaMind anchors the pattern and matches the trimmed argument case-insensitively
+    // OKtaMind anchors the pattern and matches the trimmed argument: only the bare command stays local
     const local = new RegExp(`^(?:${forward.local})$`, 'iu');
-    for (const args of ['', 'show', '状态', 'analyze', 'ANALYSE', '分析', 'clear', '清空', '40', '75%', '120', 'done', 'unstarted', 'note 明天继续', '备注 x']) {
-      assert.equal(local.test(args), true, `runs locally: "${args}"`);
-    }
-    for (const args of ['更新一下最新进度', 'note', 'done 了吗', '1234', '40 个任务', '看看还剩什么']) {
-      assert.equal(local.test(args), false, `goes to the model: "${args}"`);
-      assert.equal((await host.runCommand('things', args, 's1')).kind, 'error', `and the handler would not accept it either: "${args}"`);
-    }
-    assert.ok(!/[。.]$/.test(host.commands.get('things').input.hint), 'guidance text has no full stop at the end');
-  } finally { cleanup(); }
-});
+    assert.equal(local.test(''), true);
+    for (const args of ['更新一下最新进度', '40', 'done', 'clear', 'analyze', 'note 明天继续']) assert.equal(local.test(args), false, `goes to the model: "${args}"`);
 
-test('/things analyze starts the update with the command\'s user action and says so; the card shows the rest', async () => {
-  const { host, cleanup } = startHost();
-  try {
-    await waitFor(() => host.commands.get('things'));
-    host.sideAsk.reply = () => answer({ summary: '做登录页', tasks: [newTask('实现登录页', 'done'), newTask('接入验证码')], removedTaskIds: [] });
-    const result = await host.runCommand('things', 'analyze', 's-cmd', 'ua-command');
-    assert.equal(result.kind, 'success');
-    assert.match(result.text, /已开始更新进度/);
-    assert.equal(host.sideAsk.calls.length, 1);
-    assert.equal(host.sideAsk.calls[0].userAction, 'ua-command');
-    assert.equal(host.sideAsk.calls[0].sessionId, 's-cmd');
-    await waitFor(() => host.take('session').some(event => event.payload.session.tasks.length === 2));
-    assert.equal((await host.call('getSession', { sessionId: 's-cmd' })).body.session.progress, 50);
-
-    host.sideAsk.startError = sideAskError('USER_ACTION_EXPIRED');
-    const refused = await host.runCommand('things', 'analyze', 's-cmd2', 'stale');
-    assert.equal(refused.kind, 'error');
-    assert.match(refused.text, /已失效/);
+    assert.equal((await host.runCommand('things', '', 's1')).text, '当前会话还没有进度记录');
+    await host.call('performAction', { sessionId: 's1', action: 'update', payload: { expectedRevision: 0, record: { state: 'unfinished', progress: 40, note: '原来的备注' } } });
+    assert.match((await host.runCommand('things', '', 's1')).text, /当前进度 40%/);
+    // A host without forwarding hands the sentence to the handler: it says so and changes nothing
+    for (const args of ['更新一下最新进度', '80', 'done', 'clear', 'note 改掉备注']) {
+      const result = await host.runCommand('things', args, 's1');
+      assert.equal(result.kind, 'error', args);
+      assert.match(result.text, /没有发给模型/);
+    }
+    const session = (await host.call('getSession', { sessionId: 's1' })).body.session;
+    assert.deepEqual([session.state, session.progress, session.note], ['unfinished', 40, '原来的备注']);
+    assert.equal((await host.runCommand('things', '', null)).kind, 'error', 'a command needs a session');
+    assert.equal(host.sideAsk.calls.length, 0, 'the command never asks a model');
   } finally { cleanup(); }
 });
 

@@ -241,56 +241,17 @@ class OktamindProgressService {
 
   // ── /things ───────────────────────────────────────────────────────────────────────────────────────────────────────
   /**
-   * The command the user types in the composer. Arguments follow the DSH adapter: nothing shows the card, analyze runs the update,
-   * 0-100 / done / unfinished / unstarted set the mark, clear removes it, anything else (or `note …`) is saved as the note.
-   * @param {{ analyze: (sessionId: string) => ({ started: boolean, message?: string }) }} hooks
+   * The bare `/things` command: the page shows the card from the ledger, this only answers with a one-line summary.
+   * A sentence after it is sent to the model by the host (forward); one that reaches here came from a host without
+   * forwarding, and is never stored (saving it as the note once overwrote the user's note with an instruction).
    */
-  handleCommand(rawSessionId, rawInput = '', hooks = {}) {
+  handleCommand(rawSessionId, rawInput = '') {
     const sessionId = typeof rawSessionId === 'string' ? rawSessionId.trim() : '';
     if (!sessionId) return { kind: 'error', text: '请先打开一个会话再使用 /things' };
     const text = String(rawInput || '').trim();
-    const lower = text.toLowerCase();
+    if (text) return { kind: 'error', text: '这句话没有发给模型，请直接在对话里再说一次' };
     try {
-      const key = this.keyFor(sessionId);
-      if (lower === 'analyze' || lower === 'analyse' || text === '分析') {
-        const outcome = hooks.analyze ? hooks.analyze(sessionId) : { started: false, message: '当前环境不支持更新进度' };
-        return outcome.started ? { kind: 'success', text: '已开始更新进度，完成后会在卡片和右侧“进度”卡片里显示' } : { kind: 'error', text: outcome.message || '没有开始更新进度' };
-      }
       this.store.reloadIfModified();
-      const current = this.store.data.records?.[key];
-      const revision = current?.revision ?? 0;
-      const save = record => {
-        const response = this.performAction({ sessionId, action: 'update', payload: { expectedRevision: revision, record } });
-        if (response.status !== 200) throw new Error(response.body.error);
-      };
-      if (lower === 'clear' || lower === 'reset' || text === '清除' || text === '清空') {
-        const response = this.performAction({ sessionId, action: 'clear', payload: { expectedRevision: revision } });
-        if (response.status !== 200) throw new Error(response.body.error);
-        return { kind: 'success', text: '已清除当前会话的进度与事项记录' };
-      }
-      const percent = text.match(/^(\d{1,3})%?$/);
-      const states = ['done', 'completed', 'unfinished', 'unstarted'];
-      const currentProgress = typeof current?.progress === 'number' ? current.progress : 50;
-      if (percent || states.includes(lower)) {
-        let state;
-        let progress;
-        if (percent) {
-          progress = Math.max(0, Math.min(100, Number(percent[1])));
-          state = progress === 0 ? 'unstarted' : progress === 100 ? 'completed' : 'unfinished';
-        } else {
-          state = lower === 'done' ? 'completed' : lower;
-          progress = state === 'unstarted' ? 0 : state === 'completed' ? 100 : (currentProgress || 50);
-        }
-        save({ state, progress, note: current?.note || '' });
-      } else if (/^(?:note|备注)\s+/i.test(text)) {
-        const note = text.replace(/^(?:note|备注)\s+/i, '').slice(0, 4000);
-        const state = current?.state && current.state !== 'unstarted' ? current.state : 'unfinished';
-        save({ state, progress: current?.state && current.state !== 'unstarted' ? currentProgress : 50, note });
-      } else if (text && !['show', 'status', '查看', '状态'].includes(lower)) {
-        // Free text goes to the model with the skill (the host forwards it); reaching here means a host without forwarding.
-        // Never store it as the note: that silently overwrote the user's note with an instruction.
-        return { kind: 'error', text: `看不懂“${text.slice(0, 40)}”：可用 analyze、0-100、done、clear、note 备注；想让模型处理，请直接在对话里说` };
-      }
       const session = this.sidebarSession(sessionId);
       return { kind: 'success', text: session.progress === null ? '当前会话还没有进度记录' : `当前进度 ${session.progress}%，已完成 ${session.completedTasks} / ${session.totalTasks} 项` };
     } catch (error) {

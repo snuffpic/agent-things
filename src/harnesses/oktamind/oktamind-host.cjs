@@ -11,7 +11,7 @@
 //   getSettings   {}                                 how "更新进度" picks its model, plus the models the host offers
 //   saveSettings  { mode, agentId?, label? }         mode 'background' (follow the host's background models) or 'pinned' (one model)
 //   listModels    {}                                 the online models the host offers (ctx.sideAsk.listModels)
-// "更新进度" (performAction analyze, the compact card, and the /things analyze command) asks a side model through ctx.sideAsk with the
+// "更新进度" (performAction analyze and the compact card) asks a side model through ctx.sideAsk with the
 // user action of the call, then writes the answer into the ledger the way the MCP tool update_session_tasks does.
 // The `/things` command (ctx.commands, view: true) shows the progress card in the conversation without going to the model.
 // Changes are announced with ctx.events, whoever made them (the model through the MCP server, or the user in the sidebar):
@@ -32,11 +32,11 @@ const SETTINGS_FILE = 'analysis-settings.json';
 const ANALYSIS_TIMEOUT_MS = 180000;
 const MAX_AGENT_ID_LENGTH = 200;
 const MAX_LABEL_LENGTH = 120;
-const COMMAND_HINT = '想让模型做什么，或 analyze · 0-100 · done · clear · note 备注';
-const COMMAND_DESCRIPTION = '查看当前会话的进度卡片；后面写一句话会带上进度技能发给模型，analyze、0-100、done、clear、note 备注在本地直接执行';
-// These arguments run locally (0 ms, no model, not in the context); anything else is sent to the model with the skill, as Claude Code
-// does for `/skill text`. Keep in step with OktamindProgressService.handleCommand.
-const COMMAND_LOCAL_ARGS = '(?:|show|status|查看|状态|analy[sz]e|分析|clear|reset|清除|清空|\\d{1,3}%?|done|completed|unfinished|unstarted|(?:note|备注)\\s+[\\s\\S]+)';
+const COMMAND_HINT = '想让模型做什么，可留空';
+const COMMAND_DESCRIPTION = '查看当前会话的进度卡片；后面写一句话，会带上进度技能发给模型';
+// Two uses only, as in Claude Code: bare `/things` shows the card locally (0 ms, no model, not in the context);
+// `/things <sentence>` is sent to the model with the skill and the card shows under that message. Progress is adjusted on the card.
+const COMMAND_LOCAL_ARGS = '(?:)';
 const SKILL_NAME = 'session-progress';
 
 const DEBOUNCE_MS = 80;
@@ -287,7 +287,7 @@ exports.apply = (ctx) => {
     return { status: 200, body: await settingsPayload() };
   }));
 
-  // /things: the card is the answer (the page renders it from the progress ledger); the handler only does what the arguments ask.
+  // /things: the card is the answer (the page renders it from the progress ledger); the handler only runs for the bare command.
   const registerCommand = () => ctx.commands.register({
     name: 'things',
     description: COMMAND_DESCRIPTION,
@@ -295,11 +295,7 @@ exports.apply = (ctx) => {
     view: true,
     forward: { local: COMMAND_LOCAL_ARGS, skill: SKILL_NAME },
     handler: async (invocation) => {
-      const result = open().handleCommand(invocation?.sessionId, invocation?.rawInput, {
-        analyze: (sessionId) => startAnalysis({ sessionId, userAction: invocation?.userAction }),
-      });
-      announce();
-      return result;
+      return open().handleCommand(invocation?.sessionId, invocation?.rawInput);
     },
   });
   try { Promise.resolve(registerCommand()).catch((error) => { ctx.logger.warn(`登记 /things 命令失败：${error?.message || error}`); }); } catch (error) { ctx.logger.warn(`登记 /things 命令失败：${error?.message || error}`); }

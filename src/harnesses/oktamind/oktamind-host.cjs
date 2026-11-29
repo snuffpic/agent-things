@@ -26,7 +26,7 @@ const { LEDGER_FILE } = require('./oktamind-adapter.cjs');
 const { AnalysisFailure, buildAnalysisPrompt } = require('./oktamind-analysis.cjs');
 
 exports.name = 'session-progress';
-exports.inject = ['events', 'remote', 'commands', 'sideAsk'];
+exports.inject = ['events', 'remote', 'commands', 'sideAsk', 'sessionQuery'];
 
 const SETTINGS_FILE = 'analysis-settings.json';
 const ANALYSIS_TIMEOUT_MS = 180000;
@@ -129,7 +129,10 @@ function watchLedger(file, onChange, { debounceMs = DEBOUNCE_MS, pollMs = POLL_M
 
 exports.apply = (ctx) => {
   let service = null;
-  const open = () => service || (service = new OktamindProgressService({ dataDir: ctx.dataDir, version: packageVersion(), analyzeAvailable: Boolean(ctx.sideAsk) }));
+  const open = () => service || (service = new OktamindProgressService({
+    dataDir: ctx.dataDir, version: packageVersion(), analyzeAvailable: Boolean(ctx.sideAsk),
+    workspacePath: (sessionId) => ctx.sessionQuery?.getWorkspacePath?.(sessionId),
+  }));
   const runs = new Map(); // sessionId -> { controller, dispose } of the runs in flight (bounded by the sessions the user clicks in)
 
   let warnedAt = 0;
@@ -203,7 +206,7 @@ exports.apply = (ctx) => {
     runs.set(sessionId, { controller, dispose: () => handle.dispose?.() });
     announce(); // the run is "pending" in the ledger now: every page shows "更新中"
     Promise.resolve(handle.result).then(
-      (answer) => { svc.completeAnalysis(sessionId, { sequence: run.sequence, text: answer?.text }); },
+      (answer) => svc.completeAnalysis(sessionId, { sequence: run.sequence, text: answer?.text }),
     ).catch((error) => { fail(error); }).finally(() => {
       clearTimeout(timer);
       runs.delete(sessionId);
@@ -214,12 +217,12 @@ exports.apply = (ctx) => {
   };
 
   const guarded = (fn) => async (args, call) => {
-    try { return fn(argsObject(args), call); } catch (error) { return failure(error); }
+    try { return await fn(argsObject(args), call); } catch (error) { return failure(error); }
   };
   const sessionOf = (args, call) => (typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId : call.sessionId);
 
   ctx.remote.register('getSession', guarded((args, call) => open().getSession(sessionOf(args, call), { title: args.title })));
-  ctx.remote.register('performAction', guarded((args, call) => {
+  ctx.remote.register('performAction', guarded(async (args, call) => {
     const sessionId = sessionOf(args, call);
     if (args.action === 'analyze') {
       if (typeof sessionId !== 'string' || !sessionId.trim()) return { status: 400, body: { error: '请先打开或选择一个会话' } };
@@ -227,7 +230,7 @@ exports.apply = (ctx) => {
       if (!outcome.started && !outcome.recorded) return { status: 409, body: { error: outcome.message || '无法开始更新进度' } };
       return { status: 200, body: { ok: true, started: outcome.started, ...(outcome.message ? { message: outcome.message } : {}), session: open().sidebarSession(sessionId, { title: argsObject(args.payload).title }) } };
     }
-    const response = open().performAction({ sessionId, action: args.action, payload: argsObject(args.payload) });
+    const response = await open().performAction({ sessionId, action: args.action, payload: argsObject(args.payload) });
     // The watcher would notice too; announcing now keeps the other pages from lagging behind the page that clicked.
     if (response.status === 200) announce();
     return response;
@@ -239,19 +242,19 @@ exports.apply = (ctx) => {
     if (typeof sessionId !== 'string' || !sessionId.trim()) return { status: 400, body: { error: '请先打开或选择一个会话' } };
     try { return { status: 200, body: open().cardPayload(sessionId) }; } catch (error) { return failure(error); }
   }));
-  ctx.remote.register('rpc', guarded((args, call) => {
+  ctx.remote.register('rpc', guarded(async (args, call) => {
     const message = argsObject(args.message);
     if (message.type === 'analyze') {
       const sessionId = (() => { try { return open().sessionIdFromKey(String(message.key || '')); } catch { return ''; } })();
       const outcome = sessionId ? startAnalysis({ sessionId, userAction: call.userAction }) : { started: false, message: '会话标识无效' };
-      const reply = open().cardRpc(message);
+      const reply = await open().cardRpc(message);
       if (!outcome.started && !outcome.recorded && !reply.error) {
         const text = outcome.message || '无法开始更新进度';
         return { status: 200, body: { ...reply, error: text, errorInfo: { code: 'ANALYSIS_FAILED', message: text, retryable: true } } };
       }
       return { status: 200, body: reply };
     }
-    const reply = open().cardRpc(message);
+    const reply = await open().cardRpc(message);
     if (message.type === 'update' || message.type === 'clear') announce();
     return { status: 200, body: reply };
   }));

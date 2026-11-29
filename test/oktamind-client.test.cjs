@@ -148,6 +148,7 @@ function pageWindow() {
   const attrs = new Map();
   const document = {
     readyState: 'complete',
+    getElementById: () => null,
     documentElement: { style: { setProperty: (name, value) => style.set(name, value) }, setAttribute: (name, value) => attrs.set(name, value) },
     addEventListener() {},
   };
@@ -217,6 +218,25 @@ test('bridge: init switches the conversation and applies the theme; pushed chang
 
   page.send({ kind: 'conversation', conversationId: '', title: '' });
   assert.equal(received.at(-1).data.allowEmpty, true, 'no open session empties the card');
+});
+
+test('the sidebar offers pushed only for the active session with a remote', async () => {
+  const page = runBridge();
+  const choice = { hidden: true };
+  page.document.getElementById = id => id === 'choice-pushed' ? choice : null;
+  page.send({ kind: 'conversation', conversationId: 's1' });
+  const pending = page.window.fetch('/api/session?conversationId=s1');
+  const reply = () => page.send({ kind: 'result', id: page.posted.at(-1).id, response: {
+    status: 200, body: { session: { conversationId: 's1', projectGit: { hasRemote: true } } },
+  } });
+  reply();
+  await pending;
+  assert.equal(choice.hidden, false);
+  const later = page.window.fetch('/api/session?conversationId=s1');
+  page.send({ kind: 'conversation', conversationId: 's2' });
+  reply();
+  await later;
+  assert.equal(choice.hidden, true);
 });
 
 test('bridge: confirm() is routed to the host (a sandboxed page cannot show one), and ticket needs no host round trip', async () => {

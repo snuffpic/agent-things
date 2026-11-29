@@ -8,8 +8,10 @@ const { ManualStatusStore } = require('../../manual-status-store.cjs');
 const { getTools, callProgressTool } = require('../../progress-tools.cjs');
 const { progressError } = require('../../progress-error.cjs');
 const { normalizeProjectPath } = require('../../project-path.cjs');
+const { inspectGit } = require('../../analysis-git.cjs');
 
 const SESSION_META_KEY = 'com.oktamind/sessionId';
+const WORKSPACE_META_KEY = 'com.oktamind/workspacePath';
 const LEDGER_FILE = 'progress-ledger.json';
 const LANG = 'zh';
 // A ledger key segment is limited to 512 characters; leave room for the `local` prefix.
@@ -24,7 +26,7 @@ const ANNOTATIONS = {
   clear_session_progress: { destructiveHint: true },
 };
 
-// What the model sees: no conversation_id, no `pushed` state (no git remote probe here), no per-task `source` (no message locator here).
+// The host supplies the session identifier and the Git scope. Task-source navigation is unavailable here.
 function buildToolCatalog() {
   return getTools(LANG).map(tool => {
     const schema = structuredClone(tool.inputSchema);
@@ -38,7 +40,6 @@ function buildToolCatalog() {
     delete schema.additionalProperties;
     if (properties.project_path) properties.project_path = { type: 'string', description: '可选。当前工作区的绝对路径，仅用于按工程归类；不是绝对路径时被忽略' };
     if (properties.current_session_id) properties.current_session_id = { type: 'string', description: '可选。默认就是当前会话，通常无需填写' };
-    if (properties.state?.enum) properties.state = { ...properties.state, enum: properties.state.enum.filter(value => value !== 'pushed') };
     if (properties.tasks?.items?.properties?.source) delete properties.tasks.items.properties.source;
     const description = tool.description.replace(/指定会话/g, '当前会话');
     return { name: tool.name, description, inputSchema: schema, annotations: { ...ANNOTATIONS[tool.name] } };
@@ -62,12 +63,17 @@ function sessionIdFrom(meta, store) {
 }
 
 const coreOptions = {
-  projectGit: async () => ({ status: 'unknown', hasRepository: false, hasRemote: false }),
   resolveProjects: async () => ({}),
   resolveSources: async () => { throw progressError('CAPABILITY_UNAVAILABLE', '当前宿主不支持定位任务来源，请省略 source'); },
   onChange: () => {},
   lang: LANG,
 };
+
+async function inspectWorkspaceGit(workspacePath) {
+  const projectPath = safeProjectPath(workspacePath) || null;
+  const git = projectPath ? await inspectGit(projectPath) : { status: workspacePath === null ? 'checked' : 'unknown', hasRepository: false, hasRemote: false };
+  return { ...git, projectPath, projectKnown: Boolean(projectPath) || workspacePath === null };
+}
 
 /** dataDir may be a function so nothing touches the data directory until the first real call. */
 function createProgressCaller({ dataDir }) {
@@ -91,7 +97,11 @@ function createProgressCaller({ dataDir }) {
     } else {
       input.conversation_id = sessionIdFrom(meta, real);
     }
-    if (name === 'update_session_progress' && input.state === 'pushed') throw progressError('CAPABILITY_UNAVAILABLE', '当前宿主不支持“已推送”状态，请使用 completed');
+    const workspacePath = meta?.[WORKSPACE_META_KEY];
+    if (workspacePath !== undefined) {
+      const boundPath = safeProjectPath(workspacePath);
+      if (boundPath) input.project_path = boundPath; else delete input.project_path;
+    }
     if (name === 'update_session_tasks' && Array.isArray(input.tasks)) {
       input.tasks = input.tasks.map(task => {
         if (!task || typeof task !== 'object' || Array.isArray(task)) return task;
@@ -100,7 +110,9 @@ function createProgressCaller({ dataDir }) {
       });
     }
     // Read-only tools get a view that cannot write (see readOnlyView).
-    return callProgressTool(READ_ONLY.has(name) ? readOnlyView(real) : real, name, input, coreOptions);
+    return callProgressTool(READ_ONLY.has(name) ? readOnlyView(real) : real, name, input, {
+      ...coreOptions, projectGit: () => inspectWorkspaceGit(workspacePath),
+    });
   };
 }
 
@@ -118,4 +130,4 @@ function readOnlyView(store) {
   });
 }
 
-module.exports = { SESSION_META_KEY, LEDGER_FILE, LANG, ANNOTATIONS, buildToolCatalog, createProgressCaller, readOnlyView };
+module.exports = { SESSION_META_KEY, WORKSPACE_META_KEY, LEDGER_FILE, LANG, ANNOTATIONS, buildToolCatalog, createProgressCaller, inspectWorkspaceGit, readOnlyView };

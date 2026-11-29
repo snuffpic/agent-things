@@ -10,9 +10,9 @@ const path = require('node:path');
 const { ManualStatusStore } = require('../../manual-status-store.cjs');
 const { sessionView } = require('../../session-view.cjs');
 const { progressError, errorDetails } = require('../../progress-error.cjs');
-const { LEDGER_FILE, LANG } = require('./oktamind-adapter.cjs');
+const { LEDGER_FILE, LANG, inspectWorkspaceGit } = require('./oktamind-adapter.cjs');
 const { mergeAnalysis } = require('../../analysis-ledger.cjs');
-const { normalizeProjectPath } = require('../../project-path.cjs');
+const { requireGitRemote } = require('../../analysis-git.cjs');
 const { AnalysisFailure, parseAnalysisText, normalizeDelta } = require('./oktamind-analysis.cjs');
 
 const MAX_SESSION_ID_LENGTH = 400;
@@ -22,12 +22,13 @@ const ok = body => ({ status: 200, body });
 const fail = (status, error, errorInfo) => ({ status, body: errorInfo ? { error, errorInfo } : { error } });
 
 class OktamindProgressService {
-  /** @param {{ dataDir: string, version?: string, analyzeAvailable?: boolean }} options analyzeAvailable: the host can run "更新进度" (it has the side-ask service) */
-  constructor({ dataDir, version = '', analyzeAvailable = false } = {}) {
+  /** @param {{ dataDir: string, version?: string, analyzeAvailable?: boolean, workspacePath?: (id: string) => string | null | undefined }} options */
+  constructor({ dataDir, version = '', analyzeAvailable = false, workspacePath } = {}) {
     if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw new TypeError('OktamindProgressService needs an absolute dataDir');
     this.stateFile = path.join(dataDir, LEDGER_FILE);
     this.version = version;
     this.analyzeAvailable = analyzeAvailable;
+    this.workspacePath = workspacePath;
     this.store = new ManualStatusStore(this.stateFile, { lang: LANG });
     // A run that was in flight when the previous host process went away would stay "pending" for ever and block the next one.
     try { this.store.recoverPending(); } catch { /* an unreadable ledger is reported by the first read */ }
@@ -48,18 +49,23 @@ class OktamindProgressService {
     return String(identity[1]).replace(/^local:/, '');
   }
 
+  async projectGit(sessionId) {
+    this.keyFor(sessionId);
+    return inspectWorkspaceGit(this.workspacePath?.(sessionId));
+  }
+
   _capabilities() {
     // analyze: the host half asks a side model (ctx.sideAsk) and writes the answer into the ledger.
     return { read: true, save: true, clear: true, analyze: this.analyzeAvailable, watch: true, locate: false, update: false };
   }
 
   /** What the sidebar renders for one session (same shape the other hosts give it as `sidebarSession`). */
-  sidebarSession(rawId, { title = '' } = {}) {
+  sidebarSession(rawId, { title = '', projectGit = null } = {}) {
     this.store.reloadIfModified();
     const sessionId = String(rawId).trim();
     const key = this.keyFor(sessionId);
     const projection = this.store.readSessionProjection(key);
-    const view = sessionView(this.store, key, { projectGit: null, capabilities: this._capabilities(), projection, lang: LANG });
+    const view = sessionView(this.store, key, { projectGit, capabilities: this._capabilities(), projection, lang: LANG });
     const record = projection.record?.state ? projection.record : null;
     const tasks = view.tasks || [];
     const ledgerPercent = typeof projection.analysis?.ledger?.percent === 'number' ? projection.analysis.ledger.percent : null;
@@ -82,7 +88,7 @@ class OktamindProgressService {
       updatedAt: record?.updatedAt ?? null,
       analyzing: this._analysisPending(projection),
       analysisStatus: this._analysisStatus(view, projection),
-      projectGit: null,
+      projectGit,
       capabilities: view.capabilities,
     };
   }
@@ -99,10 +105,10 @@ class OktamindProgressService {
   }
 
   /** /api/session */
-  getSession(rawId, { title = '' } = {}) {
+  async getSession(rawId, { title = '' } = {}) {
     try {
       if (!String(rawId || '').trim()) return ok({ ok: true, lang: LANG, session: null, title: '' });
-      const session = this.sidebarSession(rawId, { title });
+      const session = this.sidebarSession(rawId, { title, projectGit: await this.projectGit(rawId.trim()) });
       return ok({ ok: true, lang: LANG, session, title: session.title || '' });
     } catch (error) {
       return this._failure(error, 500);
@@ -110,7 +116,7 @@ class OktamindProgressService {
   }
 
   /** /api/action */
-  performAction({ sessionId, action, payload = {} } = {}) {
+  async performAction({ sessionId, action, payload = {} } = {}) {
     try {
       if (action === 'app-update-info' || action === 'app-update-start') {
         // The plugin is updated from OKtaMind's plugin manager, not by the sidebar.
@@ -121,13 +127,14 @@ class OktamindProgressService {
       const key = this.keyFor(id);
       if (action === 'update' || action === 'save') {
         const record = payload?.record;
-        if (record?.state === 'pushed') throw progressError('CAPABILITY_UNAVAILABLE', '当前宿主不支持“已推送”状态，请使用“已完成”', false, LANG);
+        const projectGit = record?.state === 'pushed' ? await this.projectGit(id) : null;
+        if (projectGit) requireGitRemote(projectGit, LANG);
         this.store.reloadIfModified();
         const current = this.store.data.records?.[key];
         const expectedRevision = Number.isInteger(payload?.expectedRevision) ? payload.expectedRevision : (current?.revision ?? 0);
         if (record === null) this.store.update({ key, expectedRevision, record: null });
-        else this.store.update({ key, expectedRevision, record });
-        return ok({ ok: true, session: this.sidebarSession(id, { title: payload?.title }) });
+        else this.store.update({ key, expectedRevision, record, projectPath: projectGit?.projectPath });
+        return ok({ ok: true, session: this.sidebarSession(id, { title: payload?.title, projectGit }) });
       }
       if (action === 'clear') {
         this.store.reloadIfModified();
@@ -165,8 +172,9 @@ class OktamindProgressService {
    * Reads the model's answer and writes it like the MCP tool update_session_tasks does (same merge, same record/revision rules:
    * the record only follows the run when no manual change happened after it started).
    */
-  completeAnalysis(rawId, { sequence, text }) {
+  async completeAnalysis(rawId, { sequence, text }) {
     const key = this.keyFor(rawId);
+    const projectGit = await this.projectGit(rawId);
     return this.store.transaction(() => {
       this.store.reloadIfModified();
       const analysis = this.store.data.analysis?.[key];
@@ -177,11 +185,9 @@ class OktamindProgressService {
       if (!delta.summary) delta.summary = analysis?.ledger?.summary || '';
       const sources = { ...(analysis?.sources || {}), [ref]: { actionSequence: sequence, requestedAt: Date.now() } };
       const ledger = mergeAnalysis(previousRecord?.state === null ? null : analysis?.ledger, delta, Object.keys(sources), { lang: LANG });
-      let projectPath;
-      try { projectPath = normalizeProjectPath(previousRecord?.projectPath) || undefined; } catch { projectPath = undefined; }
       return this.store.finishAnalysis(key, sequence, {
         ledger, sources, checkpoint: analysis?.checkpoint, boundary: null,
-        projectGit: { status: 'unknown', hasRepository: false, hasRemote: false, projectPath },
+        projectGit,
       });
     });
   }
@@ -217,17 +223,17 @@ class OktamindProgressService {
    * One message of the compact card's protocol (the types installCodexSessionStatus sends). `analyze` is answered by the caller (host half).
    * Returns the reply object the card's `reply()` expects.
    */
-  cardRpc(message = {}) {
+  async cardRpc(message = {}) {
     const requestId = typeof message.requestId === 'string' ? message.requestId : '';
     try {
       const type = message.type;
       if (type === 'list' || type === 'panel-event' || type === 'cancel-request' || type === 'open-pane') return { requestId, ok: true, lang: LANG };
       if (type === 'app-update-info' || type === 'app-update-start') return { requestId, updateInfo: { available: false, unsupported: true, currentVersion: this.version, command: '' }, lang: LANG };
       const sessionId = this.sessionIdFromKey(typeof message.key === 'string' ? message.key : '');
-      if (type === 'project-git') return { requestId, projectGit: { status: 'unknown', hasRepository: false, hasRemote: false }, lang: LANG };
+      if (type === 'project-git') return { requestId, projectGit: await this.projectGit(sessionId), lang: LANG };
       if (type === 'locate-source') throw progressError('CAPABILITY_UNAVAILABLE', 'OKtaMind 暂不支持从任务跳转到会话中的原消息', false, LANG);
       if (type === 'update' || type === 'clear') {
-        const response = this.performAction({ sessionId, action: type, payload: type === 'update' ? { expectedRevision: message.expectedRevision, record: message.record } : { expectedRevision: message.expectedRevision } });
+        const response = await this.performAction({ sessionId, action: type, payload: type === 'update' ? { expectedRevision: message.expectedRevision, record: message.record } : { expectedRevision: message.expectedRevision } });
         if (response.status !== 200) throw Object.assign(new Error(response.body.error), response.body.errorInfo || {});
       } else if (type !== 'analysis-state' && type !== 'analyze') {
         throw progressError('INVALID_ARGUMENT', '未知操作', false, LANG);

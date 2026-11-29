@@ -6,7 +6,7 @@
 //
 // What it puts on screen
 //   - a workbench card (slot sidebar.right.pane.tab) that embeds the shared sidebar in an EmbeddedPage;
-//   - a small progress ring in front of every session row that has progress (slot sidebar.session.row.leading, native React, no iframe);
+//   - a session-row progress ring, with an empty ring on selected or hovered rows (sidebar.session.row.leading);
 //     clicking it opens a Popover with the compact progress card (the shared card, rendered in an EmbeddedPage) and a button that
 //     opens the workbench card (ctx.workbench.open);
 //   - the /things command card (slot conversation.chat.commandview, key "things"): the same compact card inside the conversation;
@@ -80,7 +80,12 @@ function sidebarBridge() {
     else if (raw === '/api/locate') { op = 'locate'; args = { conversationId: body.conversationId, source: body.source || {} }; }
     else if (raw.indexOf('/api/ticket') === 0) { op = 'ticket'; args = { conversationId: params.get('conversationId') || '' }; }
     if (!op) return Promise.resolve(respond(404, { error: 'Not found' }));
-    return call(op, args).then(function (reply) { return respond((reply && reply.status) || 200, reply && reply.body !== undefined ? reply.body : reply); },
+    return call(op, args).then(function (reply) {
+      var payload = reply && reply.body !== undefined ? reply.body : reply;
+      var session = payload && payload.session;
+      if (session && session.projectGit && session.conversationId === window.sidecar?.conversationId) showPushedChoice(session.projectGit);
+      return respond((reply && reply.status) || 200, payload);
+    },
       function (error) { return respond(500, { error: (error && error.message) || '请求失败' }); });
   };
 
@@ -128,7 +133,13 @@ function sidebarBridge() {
     if (theme.bg) root.style.setProperty('--at-panel-bg', theme.bg);
   }
 
+  function showPushedChoice(projectGit) {
+    var choice = document.getElementById('choice-pushed');
+    if (choice) choice.hidden = projectGit?.hasRemote !== true;
+  }
+
   function switchConversation(id, title) {
+    if ((id || '') !== window.sidecar?.conversationId) showPushedChoice(null);
     window.sidecar = { conversationId: id || '' };
     var data = { type: 'conversation-change', conversationId: id || '', title: title || '', allowEmpty: !id };
     window.dispatchEvent(new MessageEvent('message', { data: data, source: window.parent }));
@@ -313,6 +324,8 @@ function ringButtonStyle(state, open) {
   };
 }
 
+var EMPTY_RING = { state: 'unstarted', progress: null };
+
 function makeProgressMark(store, themeStore, deps) {
   var Popover = pluginUi.Popover;
   var PopoverTrigger = pluginUi.PopoverTrigger;
@@ -327,10 +340,10 @@ function makeProgressMark(store, themeStore, deps) {
     var state = pointer[0];
     var setPointer = pointer[1];
     var mark = function (patch) { setPointer(function (prev) { return Object.assign({}, prev, patch); }); };
-    if (!item) return null; // no progress, nothing in the row
-    var label = ringLabel(item);
+    if (!item && !props.isActive && !props.isHovered && !open && !state.focus) return null;
+    var label = item ? ringLabel(item) : '未记录进度';
     var ring = h('button', {
-      type: 'button', 'aria-label': label + '，点击查看', title: label, 'data-progress-mark': props.sessionId, 'data-theme-mode': theme.mode,
+      type: 'button', 'aria-label': label + (item ? '，点击查看' : '，点击创建'), title: label, 'data-progress-mark': props.sessionId, 'data-theme-mode': theme.mode,
       'data-hover': state.hover || open ? 'true' : 'false',
       onMouseEnter: function () { mark({ hover: true }); },
       onMouseLeave: function () { mark({ hover: false, press: false }); },
@@ -339,7 +352,7 @@ function makeProgressMark(store, themeStore, deps) {
       onFocus: function (event) { mark({ focus: Boolean(event && event.target && typeof event.target.matches === 'function' && event.target.matches(':focus-visible')) }); },
       onBlur: function () { mark({ focus: false }); },
       style: ringButtonStyle(state, open),
-    }, h(ProgressRing, { item: item, theme: theme }));
+    }, h(ProgressRing, { item: item || EMPTY_RING, theme: theme }));
     // A host without Popover (older than the plugin-ui this was written for): the ring still opens the workbench card.
     if (!Popover) return h('span', Object.assign({ 'data-progress-anchor': props.sessionId, onClickCapture: function () { deps.openCard(props.sessionId); } }, STOP_HANDLERS), ring);
     return h('span', Object.assign({ 'data-progress-anchor': props.sessionId, style: { display: 'inline-flex' } }, STOP_HANDLERS),

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.7 (2026-11-29)
+
+- **OKtaMind session rings**: Selecting or hovering an untracked session shows an empty ring. Clicking it opens that session's progress card.
+- **OKtaMind Git progress**: With a host that supplies the session workspace, Agent Things checks the local Git remote configuration and offers **Completed & pushed**. Automatic updates require all tasks to be done and evidence in the conversation that the current work was pushed.
+
+---
+
+- **OKtaMind 会话圆环**：选中或悬停在尚无进度记录的会话上，会显示空圆环。点击即可打开该会话的进度卡。
+- **OKtaMind Git 进度**：宿主提供会话工作区后，插件会在本地检测 Git 远端配置，并显示「全部完成并已推送」。自动更新还要求任务全部完成，且对话中有当前改动已推送的依据。
+
 ## 1.3.6
 
 - **Added OKtaMind support**: a native `session-progress` plugin for OKtaMind, built by `scripts/build-oktamind-plugin.cjs` into `outputs/oktamind/session-progress/` and `outputs/agent-things-oktamind.zip` (part of `npm run build:bundles`). It adds progress rings to session rows, a **Progress** tab in the workbench that embeds the shared sidebar, and an MCP server with tools to read, update and clear a session's progress. Changes made by the model are detected from the ledger file and pushed to the open page. The ledger is kept in the plugin's own data folder.

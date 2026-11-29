@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 const { buildPlugin, startMcp, tempDir, fakeHostContext, waitFor } = require('./oktamind-support.cjs');
 
@@ -26,7 +27,7 @@ function startHost() {
 test('the host entry declares only the services it uses and registers its operations', () => {
   const { host, mod, cleanup } = startHost();
   try {
-    assert.deepEqual(mod.inject, ['events', 'remote', 'commands', 'sideAsk']);
+    assert.deepEqual(mod.inject, ['events', 'remote', 'commands', 'sideAsk', 'sessionQuery']);
     assert.equal(mod.name, 'session-progress');
     assert.deepEqual(host.ctx.remote.list(), ['getCard', 'getSession', 'getSettings', 'listModels', 'locate', 'performAction', 'rpc', 'saveSettings', 'watch']);
     assert.deepEqual([...host.commands.keys()], ['things']);
@@ -69,7 +70,7 @@ test('performAction: save, conflict (409), clear, locate, and the update-info st
 
     const pushed = await host.call('performAction', { sessionId: 's1', action: 'update', payload: { expectedRevision: revision, record: { state: 'pushed', progress: 100, note: '' } } });
     assert.equal(pushed.status, 400);
-    assert.match(pushed.body.error, /不支持/);
+    assert.match(pushed.body.error, /无法检测 Git/);
 
     // (analyze is a real run now; test/oktamind-parity-host.test.cjs covers it)
     const info = await host.call('performAction', { action: 'app-update-info' });
@@ -86,6 +87,32 @@ test('performAction: save, conflict (409), clear, locate, and the update-info st
     assert.equal(cleared.status, 200);
     assert.equal(cleared.body.session.progress, null);
     assert.equal(cleared.body.session.state, 'unstarted');
+  } finally { cleanup(); }
+});
+
+test('Git is checked in the selected session workspace and controls manual and automatic purple rings', async () => {
+  const { host, dataDir, cleanup } = startHost();
+  try {
+    const workspace = path.join(dataDir, 'repo');
+    execFileSync('git', ['init', '-q', workspace]);
+    host.ctx.sessionQuery = { getWorkspacePath: id => id === 'git-session' ? workspace : null };
+    const key = JSON.stringify(['local', 'local:git-session']);
+    const git = () => host.call('rpc', { message: { type: 'project-git', key } });
+    const save = () => host.call('performAction', { sessionId: 'git-session', action: 'update', payload: { record: { state: 'pushed', progress: 100, note: '' } } });
+    assert.equal((await git()).body.projectGit.hasRemote, false);
+    assert.match((await save()).body.error, /尚未配置 Git 远端/);
+    execFileSync('git', ['-C', workspace, 'remote', 'add', 'origin', 'https://example.invalid/project.git']);
+    assert.equal((await git()).body.projectGit.hasRemote, true);
+    assert.equal((await host.call('getSession', { sessionId: 'other' })).body.session.projectGit.hasRemote, false);
+    assert.equal((await save()).body.session.state, 'pushed');
+    assert.equal((await host.call('watch')).body.items['git-session'].state, 'pushed');
+    host.sideAsk.reply = { text: JSON.stringify({ summary: '已完成', tasks: [task('完成交付', 'done')], removedTaskIds: [], gitPush: { status: 'pushed', evidence: '已推送到 origin/main' } }) };
+    await host.call('performAction', { sessionId: 'git-session', action: 'analyze' });
+    await waitFor(() => host.take('summary').some(event => event.payload.items['git-session']?.totalTasks === 1));
+    assert.equal((await host.call('watch')).body.items['git-session'].state, 'pushed');
+    execFileSync('git', ['-C', workspace, 'remote', 'remove', 'origin']);
+    assert.equal((await git()).body.projectGit.hasRemote, false);
+    assert.match((await save()).body.error, /尚未配置 Git 远端/);
   } finally { cleanup(); }
 });
 

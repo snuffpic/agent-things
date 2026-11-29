@@ -42,7 +42,8 @@ test('the delta has exactly the shape the ledger merge accepts, and merging it g
     removedTaskIds: ['t1'],
   };
   const delta = normalizeDelta(parsed, ledgerTasks, 'm7');
-  assert.deepEqual(Object.keys(delta).sort(), ['removedTaskIds', 'summary', 'tasks']);
+  assert.deepEqual(Object.keys(delta).sort(), ['gitPush', 'removedTaskIds', 'summary', 'tasks']);
+  assert.equal(delta.gitPush.status, 'unknown');
   assert.equal(delta.summary, '只剩验收');
   assert.deepEqual(delta.tasks.map(task => Object.keys(task).sort()), delta.tasks.map(() => ['evidenceRefs', 'knownTaskId', 'status', 'summary', 'title']));
   assert.ok(delta.tasks.every(task => task.evidenceRefs.length === 1 && task.evidenceRefs[0] === 'm7'));

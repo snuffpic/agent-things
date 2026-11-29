@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 const { buildPlugin, startMcp, tempDir } = require('./oktamind-support.cjs');
 
@@ -11,7 +12,7 @@ test.after(() => plugin.cleanup());
 
 const task = (title, status) => ({ knownTaskId: null, title, summary: title, status });
 
-test('the model-facing tools do not take a session id and cannot reach "pushed"; every tool is annotated', async () => {
+test('the model-facing tools take the session from the host and advertise the pushed state', async () => {
   const data = tempDir('at-mcp-data-');
   const mcp = startMcp(plugin.pluginDir, data);
   try {
@@ -25,7 +26,7 @@ test('the model-facing tools do not take a session id and cannot reach "pushed";
       assert.equal(typeof tool.annotations, 'object', `${tool.name} has annotations`);
     }
     const progress = tools.find(tool => tool.name === 'update_session_progress');
-    assert.ok(!progress.inputSchema.properties.state.enum.includes('pushed'));
+    assert.ok(progress.inputSchema.properties.state.enum.includes('pushed'));
     const tasks = tools.find(tool => tool.name === 'update_session_tasks');
     assert.ok(!('source' in tasks.inputSchema.properties.tasks.items.properties));
     assert.equal(tools.find(tool => tool.name === 'get_session_progress').annotations.readOnlyHint, true);
@@ -57,7 +58,7 @@ test('writes land in the ledger under PLUGIN_DATA, per session id from _meta; a 
   } finally { mcp.stop(); fs.rmSync(data, { recursive: true, force: true }); }
 });
 
-test('a call without a session id, a full ledger key as id, "pushed", and a stale revision are all refused', async () => {
+test('missing or invalid session ids, pushed without trusted Git scope, and stale revisions are refused', async () => {
   const data = tempDir('at-mcp-data-');
   const mcp = startMcp(plugin.pluginDir, data);
   try {
@@ -69,11 +70,32 @@ test('a call without a session id, a full ledger key as id, "pushed", and a stal
     assert.equal(keyAsId.isError, true, 'an id shaped like a ledger key must not cross the session boundary');
     const pushed = await mcp.call('update_session_progress', { expected_revision: 0, state: 'pushed', progress: 100 }, 's');
     assert.equal(pushed.isError, true);
-    assert.match(pushed.text, /不支持/);
+    assert.match(pushed.text, /无法检测 Git/);
     assert.equal((await mcp.call('update_session_tasks', { expected_revision: 0, summary: 's', tasks: [task('甲', 'todo')], removedTaskIds: [] }, 's')).isError, false);
     const stale = await mcp.call('update_session_tasks', { expected_revision: 0, summary: 's', tasks: [task('乙', 'todo')], removedTaskIds: [] }, 's');
     assert.equal(stale.isError, true);
     assert.equal(stale.response.result.structuredContent.errorInfo.code, 'REVISION_CONFLICT');
+  } finally { mcp.stop(); fs.rmSync(data, { recursive: true, force: true }); }
+});
+
+test('pushed requires a Git remote in the workspace authenticated by the MCP host', async () => {
+  const data = tempDir('at-mcp-git-');
+  const mcp = startMcp(plugin.pluginDir, data);
+  try {
+    await mcp.initialize();
+    const workspace = path.join(data, 'workspace');
+    execFileSync('git', ['init', '-q', workspace]);
+    const call = (id, boundWorkspace) => mcp.request('tools/call', {
+      name: 'update_session_progress',
+      arguments: { project_path: workspace, expected_revision: 0, state: 'pushed', progress: 100 },
+      _meta: { 'com.oktamind/sessionId': id, 'com.oktamind/workspacePath': boundWorkspace },
+    });
+    assert.equal((await call('no-remote', workspace)).result.isError, true);
+    execFileSync('git', ['-C', workspace, 'remote', 'add', 'origin', 'https://example.invalid/project.git']);
+    assert.equal((await call('unbound', null)).result.isError, true, 'model project_path cannot authorize pushed');
+    const pushed = await call('bound', workspace);
+    assert.notEqual(pushed.result.isError, true, pushed.result.content[0].text);
+    assert.equal((await mcp.call('get_session_progress', {}, 'bound')).data.state, 'pushed');
   } finally { mcp.stop(); fs.rmSync(data, { recursive: true, force: true }); }
 });
 

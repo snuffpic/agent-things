@@ -72,7 +72,7 @@ description: 会话进度清单，随当前会话保存事项、完成比例和�
 
 ## 手动记录
 
-用户明确给出百分比或备忘时，用 `update_session_progress`，`state` 取 `unstarted`、`unfinished` 或 `completed`；由事项清单计算比例的场景不要改用它
+用户明确给出百分比或备忘时，用 `update_session_progress`，`state` 取 `unstarted`、`unfinished` 或 `completed`。全部完成且当前交付内容有明确推送成功依据时，才可写入 `pushed` 和 `progress: 100`，工具会复核会话工作区是否配置 Git 远端。由事项清单计算比例的场景继续使用 `update_session_tasks`。
 
 ## 清除进度
 

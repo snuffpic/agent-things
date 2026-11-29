@@ -32,12 +32,13 @@ function buildAnalysisPrompt({ summary = '', tasks = [] } = {}) {
     '5. tasks 只返回新增的事项和确有变化的既有事项，未变化的事项由程序保留；只有明确取消、被替代或与当前目标无关时才把它的 id 放进 removedTaskIds，完成不是移除的理由。',
     `6. 每项事项的 title 写完整的“动作+对象”，summary 是不超过 ${MAX_TASK_SUMMARY_LENGTH} 个汉字的短标题，让人不看上下文也知道要做什么；状态与阻塞原因只通过 status 表达，不要写进 title 或 summary。`,
     `7. 顶层 summary 不超过 ${MAX_SUMMARY_LENGTH} 个汉字，说明当前目标与剩余工作。所有文字用简体中文书写，代码标识、命令、文件名和产品名保留原文。`,
+    '8. gitPush 判断当前交付内容是否已推送。对话明确报告推送成功或用户确认已推送时填 pushed，并摘录对应原话到 evidence；有未推送的新改动时填 not_pushed；证据不足时填 unknown。全部完成或本地提交都不能证明已推送。',
     '',
     '已有清单（JSON）：',
     JSON.stringify({ summary: summary || '', tasks: known }),
     '',
     '只输出一个 JSON 对象，不要 Markdown，也不要其他文字，格式如下：',
-    '{"summary":"…","tasks":[{"knownTaskId":null,"title":"…","summary":"…","status":"todo"}],"removedTaskIds":[]}',
+    '{"summary":"…","tasks":[{"knownTaskId":null,"title":"…","summary":"…","status":"todo"}],"removedTaskIds":[],"gitPush":{"status":"unknown","evidence":""}}',
   ].join('\n');
 }
 
@@ -88,7 +89,11 @@ function normalizeDelta(parsed, currentTasks = [], ref) {
   }
   if (!tasks.length && !removed.length && !known.size) throw new AnalysisFailure('ANALYSIS_EMPTY', '没有从对话中整理出事项，请先推进一些工作后再试');
   const summary = typeof parsed.summary === 'string' ? clip(parsed.summary.trim(), MAX_SUMMARY_LENGTH) : '';
-  return { summary, tasks, removedTaskIds: removed };
+  const status = parsed.gitPush?.status;
+  const hasEvidence = typeof parsed.gitPush?.evidence === 'string' && Boolean(parsed.gitPush.evidence.trim());
+  const gitPush = status === 'pushed' && hasEvidence ? { status, evidenceRefs: [ref] }
+    : { status: status === 'not_pushed' ? status : 'unknown', evidenceRefs: [] };
+  return { summary, tasks, removedTaskIds: removed, gitPush };
 }
 
 module.exports = { AnalysisFailure, buildAnalysisPrompt, parseAnalysisText, normalizeDelta, MAX_TASK_SUMMARY_LENGTH };

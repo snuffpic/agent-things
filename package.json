@@ -1,6 +1,6 @@
 {
   "name": "agent-things",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "description": "Session task progress and checklists for ChatGPT, Antigravity, Claude Desktop, and DeepSeek Harness on macOS.",
   "license": "MIT",
   "author": "snuffpic",

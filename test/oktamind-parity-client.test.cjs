@@ -80,12 +80,10 @@ const item = (state, progress, extra = {}) => ({ sessionId: 's1', state, progres
 const ringColorOf = (root, id) => findAll(root.find(byProp('data-progress-anchor', id)), node => node.type === 'circle').at(-1).props.stroke;
 
 // ── 1. The ring ──────────────────────────────────────────────────────────────────────────────────────────────────────
-test('the ring is a button that stops every click-like event, so the session row never switches or renames; a session without progress has no ring', async () => {
+test('a recorded progress ring stops click-like events so the session row never switches or renames', async () => {
   const t = setup();
   t.emit('summary', { items: { s1: item('unfinished', 25) } });
   const Mark = t.component('sidebar.session.row.leading');
-  const none = t.mount(t.h(Mark, { sessionId: 'nobody' }));
-  assert.equal(none.tree(), null, 'no progress: nothing in the row');
   const root = t.mount(t.h(Mark, { sessionId: 's1' }));
   const anchor = root.find(byProp('data-progress-anchor', 's1'));
   const button = root.find(byProp('data-progress-mark', 's1'));
@@ -98,6 +96,41 @@ test('the ring is a button that stops every click-like event, so the session row
   }
   // the button sits inside the Popover trigger, so a click on it is what opens the panel (and bubbles to the anchor that stops it)
   assert.ok(root.find(node => node.type === 'PopoverTrigger' && node.props.asChild === true && node.children.includes(button)));
+  const before = root.find(node => node.type === 'svg');
+  root.update(t.h(Mark, { sessionId: 's1', isActive: true }));
+  assert.deepEqual(root.find(node => node.type === 'svg'), before);
+});
+
+test('an unrecorded session shows an empty ring when selected or hovered and keeps the card open after pointer exit', async () => {
+  const t = setup();
+  await settle();
+  const Mark = t.component('sidebar.session.row.leading');
+  const render = props => t.h(Mark, { sessionId: 's2', title: '会话二', ...props });
+  const root = t.mount(render({}));
+  const ring = () => root.find(byProp('data-progress-mark', 's2'));
+  assert.equal(ring(), null);
+
+  root.update(render({ isActive: true }));
+  assert.match(ring().props['aria-label'], /未记录进度，点击创建/);
+  assert.equal(root.findAll(node => node.type === 'circle').length, 1);
+  root.update(render({}));
+  assert.equal(ring(), null);
+
+  root.update(render({ isHovered: true }));
+  root.find(node => node.type === 'Popover').props.onOpenChange(true);
+  root.update(render({}));
+  assert.ok(ring());
+  assert.ok(root.find(byProp('data-progress-panel', 's2')));
+  const page = t.pages.at(-1);
+  page.onMessage({ kind: 'ready' });
+  assert.equal(page.posted.at(-1).sessionId, 's2');
+  root.find(node => node.type === 'Popover').props.onOpenChange(false);
+  assert.equal(ring(), null);
+
+  t.emit('summary', { items: { s2: item('unfinished', 25) } });
+  assert.match(ring().props['aria-label'], /进度 25%/);
+  t.emit('summary', { items: { s2: null } });
+  assert.equal(ring(), null);
 });
 
 test('the ring reacts like the original button: a faint backdrop on hover and while its panel is open, a press, the accent ring for keyboard focus; it keeps its 18px cell', async () => {
@@ -403,6 +436,8 @@ test('theme: ring colours follow the accent and the muted text colour, and re-dr
     assert.equal(ringColorOf(root, 's1'), 'rgb(255, 160, 0)', 'a new accent reaches rings that are already on screen');
     assert.equal(ringColorOf(root, 's2'), 'rgb(170, 170, 170)');
     assert.equal(root.find(byProp('data-progress-mark', 's1')).props['data-theme-mode'], 'dark');
+    t.emit('summary', { items: { s1: item('pushed', 100) } });
+    assert.equal(ringColorOf(root, 's1'), '#a17be3', 'a completed and pushed record draws purple');
   } finally { page.restore(); }
 });
 

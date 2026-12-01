@@ -559,6 +559,7 @@ function createPresentation(lang) {
     const failed = stage === 'failed';
     const visible = Boolean(info?.available || activeStage || failed || completed);
     const command = info?.command || 'npx agent-things@latest';
+    const canUpgrade = info?.canUpgrade !== false;
     const label = activeStage
       ? (stages[stage] || stages.queued)
       : failed
@@ -577,7 +578,11 @@ function createPresentation(lang) {
       ? `${textDict.reconnectHint || ''}\n${textDict.terminalUpgradePrefix || ''}${command}`
       : failed
         ? `${update?.error || ''}\n${textDict.terminalUpgradePrefix || ''}${command}`
-        : (completed && update?.reconnectMcp ? (textDict.reconnectMcpHint || '') : '');
+        : (completed && update?.reconnectMcp
+          ? (textDict.reconnectMcpHint || '')
+          : (!canUpgrade && info?.available && !activeStage && !failed && !completed
+            ? (info?.manualHint || `${textDict.terminalUpgradePrefix || ''}${command}`)
+            : ''));
     const currentVersion = info?.currentVersion || '';
     const unsupported = Boolean(info?.unsupported);
     const checkFailed = !visible && !unsupported && options.manualCheckStatus === 'failed';
@@ -594,6 +599,7 @@ function createPresentation(lang) {
       active: activeStage,
       completed,
       failed,
+      showUpgradeButton: canUpgrade,
       buttonDisabled: activeStage || completed,
       label,
       buttonText,

@@ -502,18 +502,22 @@ test('P1 regressions: source truncation/paging, model downgrade, abort race, loc
 
   // 1. /things command stripping, 24k head+tail truncation, and 480KB page limit
   const hugeBody = `${'A'.repeat(15000)}MIDDLE_SECRET_TEXT${'Z'.repeat(15000)}`;
+  const hugeAssistant = `${'B'.repeat(2500)}ASSISTANT_MIDDLE${'Y'.repeat(2500)}`;
   const sourceEvents = [
     { type: 'turn/start', seq: 1, time: 1000, data: { turn: 0 } },
     { type: 'user/message', seq: 2, time: 1010, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '/things analyze' }] } },
     { type: 'user/message', seq: 3, time: 1020, data: { source: { kind: 'user' }, content: [{ type: 'text', text: `/things\n${hugeBody}` }] } },
-    { type: 'assistant/message', seq: 4, time: 1030, data: { turn: 0, message: { content: [{ type: 'text', text: 'Done first turn' }] } } },
+    { type: 'assistant/message', seq: 4, time: 1030, data: { turn: 0, message: { content: [{ type: 'text', text: hugeAssistant }] } } },
     { type: 'turn/end', seq: 5, time: 1040, data: { turn: 0, reason: { kind: 'completed' } } },
   ];
   const parsedSource = parseDshSessionEvents(sourceEvents);
   assert.equal(parsedSource.turns[0].items.length, 2, 'bare /things command message must be stripped');
   const userText = parsedSource.turns[0].items[0].content[0].text;
-  assert.ok(userText.length <= 24000, 'single message text must be truncated within 24k chars');
+  assert.ok(userText.length <= 8000, 'single user text must be truncated within 8k chars');
   assert.ok(userText.startsWith('A'.repeat(50)) && userText.endsWith('Z'.repeat(50)), 'head and tail must be preserved');
+  const assistantText = parsedSource.turns[0].items[1].text;
+  assert.ok(assistantText.length <= 4000, 'single assistant reply must be truncated within 4k chars');
+  assert.ok(assistantText.startsWith('B'.repeat(50)) && assistantText.endsWith('Y'.repeat(50)), 'assistant head and tail must be preserved');
 
   const bigStr = 'X'.repeat(300000);
   const twoBigTurns = {

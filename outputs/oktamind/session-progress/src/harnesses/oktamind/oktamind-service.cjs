@@ -6,6 +6,7 @@
 // Here those become plain methods that return `{ status, body }` envelopes (so the page side can answer fetch() with them)
 // and a change detector that says which sessions changed since the last look.
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const { ManualStatusStore } = require('../../manual-status-store.cjs');
 const { sessionView } = require('../../session-view.cjs');
@@ -17,18 +18,41 @@ const { AnalysisFailure, parseAnalysisText, normalizeDelta } = require('./oktami
 
 const MAX_SESSION_ID_LENGTH = 400;
 const MAX_TITLE_LENGTH = 200;
+const NPM_REGISTRY = 'https://registry.npmjs.org';
+const NPM_PACKAGE_NAME = 'agent-things';
+const UPDATE_CHECK_FILE = 'npm-version-check.json';
+const UPDATE_CHECK_INTERVAL_MS = 3600000;
+const MANUAL_UPGRADE_HINT = '请在 OKtaMind 插件管理中通过 npm 更新 agent-things';
 
 const ok = body => ({ status: 200, body });
 const fail = (status, error, errorInfo) => ({ status, body: errorInfo ? { error, errorInfo } : { error } });
 
+function parseStableVersion(value) {
+  if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[\da-zA-Z.-]+)?$/.test(value)) return null;
+  return value.split('+')[0].split('.').map(BigInt);
+}
+
+function isNewerVersion(candidate, current) {
+  const next = parseStableVersion(candidate);
+  const old = parseStableVersion(current);
+  if (!next || !old) throw new Error(`版本号不是稳定版本：${candidate}`);
+  for (let i = 0; i < 3; i += 1) if (next[i] !== old[i]) return next[i] > old[i];
+  return false;
+}
+
 class OktamindProgressService {
-  /** @param {{ dataDir: string, version?: string, analyzeAvailable?: boolean, workspacePath?: (id: string) => string | null | undefined }} options */
-  constructor({ dataDir, version = '', analyzeAvailable = false, workspacePath } = {}) {
+  /** @param {{ dataDir: string, version?: string, analyzeAvailable?: boolean, workspacePath?: (id: string) => string | null | undefined, fetchImpl?: typeof fetch, checkIntervalMs?: number }} options */
+  constructor({ dataDir, version = '', analyzeAvailable = false, workspacePath, fetchImpl, checkIntervalMs = UPDATE_CHECK_INTERVAL_MS } = {}) {
     if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw new TypeError('OktamindProgressService needs an absolute dataDir');
+    this.dataDir = dataDir;
     this.stateFile = path.join(dataDir, LEDGER_FILE);
+    this.updateCheckFile = path.join(dataDir, UPDATE_CHECK_FILE);
     this.version = version;
     this.analyzeAvailable = analyzeAvailable;
     this.workspacePath = workspacePath;
+    this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
+    this.checkIntervalMs = checkIntervalMs;
+    this._updateChecking = null;
     this.store = new ManualStatusStore(this.stateFile, { lang: LANG });
     // A run that was in flight when the previous host process went away would stay "pending" for ever and block the next one.
     try { this.store.recoverPending(); } catch { /* an unreadable ledger is reported by the first read */ }
@@ -115,12 +139,110 @@ class OktamindProgressService {
     }
   }
 
+  _readUpdateCache(currentVersion) {
+    try {
+      if (!fs.existsSync(this.updateCheckFile)) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.updateCheckFile, 'utf8'));
+      return parsed?.currentVersion === currentVersion ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _writeUpdateCache(value) {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+      const temporary = `${this.updateCheckFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+      fs.renameSync(temporary, this.updateCheckFile);
+    } catch { /* Non-fatal: cache write failure must not block version reporting. */ }
+  }
+
+  async _fetchLatestRelease(currentVersion) {
+    const response = await this.fetchImpl(`${NPM_REGISTRY}/${encodeURIComponent(NPM_PACKAGE_NAME)}/latest`, {
+      signal: AbortSignal.timeout(10000),
+      redirect: 'error',
+    });
+    if (response.status === 404) throw new Error('npm 上尚未发布此安装包');
+    if (!response.ok) throw new Error(`npm 版本检查失败（HTTP ${response.status}）`);
+    const release = await response.json();
+    if (release?.name !== NPM_PACKAGE_NAME) throw new Error('npm 返回的安装包名称不匹配');
+    const available = isNewerVersion(release.version, currentVersion);
+    return {
+      currentVersion,
+      latestVersion: release.version,
+      available,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  /** Checks npm registry for newer versions with a 1-hour cache; never performs automatic self-upgrade. */
+  async getUpdateInfo({ force = false } = {}) {
+    const currentVersion = typeof this.version === 'string' ? this.version.trim() : '';
+    if (!parseStableVersion(currentVersion)) {
+      return {
+        currentVersion,
+        latestVersion: null,
+        available: false,
+        checkedAt: null,
+        attemptedAt: null,
+        checkError: null,
+        canUpgrade: false,
+        unsupported: true,
+        command: '',
+        manualHint: '',
+        update: null,
+      };
+    }
+    let cached = this._readUpdateCache(currentVersion);
+    const attemptedAtMs = cached?.attemptedAt ? Date.parse(cached.attemptedAt) : NaN;
+    const stale = !cached || !Number.isFinite(attemptedAtMs) || Date.now() - attemptedAtMs >= this.checkIntervalMs;
+    if (force || stale) {
+      if (!this._updateChecking) {
+        this._updateChecking = (async () => {
+          const attemptedAt = new Date().toISOString();
+          let result;
+          try {
+            const info = await this._fetchLatestRelease(currentVersion);
+            result = { ...info, attemptedAt, checkError: null };
+          } catch (error) {
+            result = {
+              ...(cached || {}),
+              currentVersion,
+              latestVersion: cached?.latestVersion || null,
+              available: Boolean(cached?.available),
+              checkedAt: cached?.checkedAt || null,
+              attemptedAt,
+              checkError: error?.message || '检查更新失败',
+            };
+          }
+          this._writeUpdateCache(result);
+          return result;
+        })().finally(() => { this._updateChecking = null; });
+      }
+      cached = await this._updateChecking;
+    }
+    return {
+      currentVersion,
+      latestVersion: cached?.latestVersion || null,
+      available: Boolean(cached?.available),
+      checkedAt: cached?.checkedAt || null,
+      attemptedAt: cached?.attemptedAt || null,
+      checkError: cached?.checkError || null,
+      canUpgrade: false,
+      unsupported: false,
+      command: MANUAL_UPGRADE_HINT,
+      manualHint: MANUAL_UPGRADE_HINT,
+      update: null,
+    };
+  }
+
   /** /api/action */
   async performAction({ sessionId, action, payload = {} } = {}) {
     try {
       if (action === 'app-update-info' || action === 'app-update-start') {
-        // The plugin is updated from OKtaMind's plugin manager, not by the sidebar.
-        return ok({ updateInfo: { available: false, unsupported: true, currentVersion: this.version, command: '' } });
+        const updateInfo = await this.getUpdateInfo({ force: action === 'app-update-info' && payload?.force === true });
+        return ok({ updateInfo });
       }
       if (!String(sessionId || '').trim()) return fail(400, '请先打开或选择一个会话');
       const id = String(sessionId).trim();
@@ -228,7 +350,10 @@ class OktamindProgressService {
     try {
       const type = message.type;
       if (type === 'list' || type === 'panel-event' || type === 'cancel-request' || type === 'open-pane') return { requestId, ok: true, lang: LANG };
-      if (type === 'app-update-info' || type === 'app-update-start') return { requestId, updateInfo: { available: false, unsupported: true, currentVersion: this.version, command: '' }, lang: LANG };
+      if (type === 'app-update-info' || type === 'app-update-start') {
+        const updateInfo = await this.getUpdateInfo({ force: type === 'app-update-info' && message.force === true });
+        return { requestId, updateInfo, lang: LANG };
+      }
       const sessionId = this.sessionIdFromKey(typeof message.key === 'string' ? message.key : '');
       if (type === 'project-git') return { requestId, projectGit: await this.projectGit(sessionId), lang: LANG };
       if (type === 'locate-source') throw progressError('CAPABILITY_UNAVAILABLE', 'OKtaMind 暂不支持从任务跳转到会话中的原消息', false, LANG);

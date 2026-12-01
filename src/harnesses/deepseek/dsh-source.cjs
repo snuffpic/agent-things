@@ -4,6 +4,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const MAX_MESSAGE_CHARS = 24000;
+const MAX_USER_CHARS = 8000;
+const MAX_ASSISTANT_CHARS = 4000;
 const MAX_PAGE_BYTES = 480000;
 
 function truncateTranscriptText(text, maxChars = MAX_MESSAGE_CHARS) {
@@ -108,7 +110,7 @@ function parseDshSessionEvents(events = [], { header = null } = {}) {
       if (!isHumanUserMessage(data)) continue;
       const cleaned = stripThingsCommandLines(extractTextBlocks(data?.content));
       if (!cleaned) continue;
-      const text = truncateTranscriptText(cleaned);
+      const text = truncateTranscriptText(cleaned, MAX_USER_CHARS);
       const target = activeTurn || ensureTurn(null, time);
       if (target.startedAt == null && time !== null) target.startedAt = time;
       if (time !== null) target.completedAt = time;
@@ -125,7 +127,7 @@ function parseDshSessionEvents(events = [], { header = null } = {}) {
     if (event.type === 'assistant/message') {
       const rawText = extractTextBlocks(data?.message?.content);
       if (!rawText.trim()) continue;
-      const text = truncateTranscriptText(rawText);
+      const text = truncateTranscriptText(rawText, MAX_ASSISTANT_CHARS);
       const turnNumber = typeof data?.turn === 'number' ? data.turn : activeTurn?.turn;
       const target = ensureTurn(turnNumber, time);
       if (time !== null) target.completedAt = time;

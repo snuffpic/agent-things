@@ -28,14 +28,25 @@ try {
     'packages/dsh-agent-things/lib/index.js',
     'packages/dsh-agent-things/lib/client.js',
     'packages/dsh-agent-things/bin/dsh-mcp.cjs',
+    'outputs/oktamind/session-progress/plugin.json',
+    'outputs/oktamind/session-progress/package.json',
+    'outputs/oktamind/session-progress/mcp.json',
+    'outputs/oktamind/session-progress/dist/client.js',
+    'outputs/oktamind/session-progress/src/harnesses/oktamind/oktamind-host.cjs',
+    'outputs/oktamind/session-progress/src/harnesses/oktamind/oktamind-mcp.cjs',
   ]) assert.ok(names.has(name), `Missing runtime file: ${name}`);
   execFileSync('tar', ['-xzf', path.join(temp, pack.filename), '-C', temp]);
   const unpacked = path.join(temp, 'package');
   const pkg = JSON.parse(fs.readFileSync(path.join(unpacked, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'agent-things');
   assert.ok(!pkg.private);
+  assert.equal(pkg.oktamindPlugin, 'outputs/oktamind/session-progress');
   const dshBundlePkg = JSON.parse(fs.readFileSync(path.join(unpacked, 'packages/dsh-agent-things/package.json'), 'utf8'));
   assert.equal(dshBundlePkg.version, pkg.version, 'DSH bundle version must match root package.json');
+  const oktaPluginManifest = JSON.parse(fs.readFileSync(path.join(unpacked, 'outputs/oktamind/session-progress/plugin.json'), 'utf8'));
+  const oktaPluginPkg = JSON.parse(fs.readFileSync(path.join(unpacked, 'outputs/oktamind/session-progress/package.json'), 'utf8'));
+  assert.equal(oktaPluginManifest.version, pkg.version, 'OKtaMind plugin manifest version must match root package.json');
+  assert.equal(oktaPluginPkg.version, pkg.version, 'OKtaMind plugin package version must match root package.json');
   for (const name of ['native/bin/bridge', 'native/bin/bridge.json', 'src/native-bridge.cjs']) assert.ok(names.has(name), `Missing native startup component: ${name}`);
   const bridge = require(path.join(unpacked, 'src/native-bridge.cjs')).verifyBridgeBundle(unpacked);
   execFileSync('/usr/bin/lipo', [bridge, '-verify_arch', 'arm64', 'x86_64'], { stdio: 'pipe' });

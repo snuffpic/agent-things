@@ -7,7 +7,7 @@
 // What it puts on screen
 //   - a workbench card (slot sidebar.right.pane.tab) that embeds the shared sidebar in an EmbeddedPage;
 //   - a session-row progress ring, with an empty ring on selected or hovered rows (sidebar.session.row.leading);
-//     clicking it opens a Popover with the compact progress card (the shared card, rendered in an EmbeddedPage) and a button that
+//     clicking it opens a Popover with the compact progress card (the shared card mounted directly in Shadow DOM) and a button that
 //     opens the workbench card (ctx.workbench.open);
 //   - the /things command card (slot conversation.chat.commandview, key "things"): the same compact card inside the conversation;
 //   - a settings panel (slot plugins.bundle.config) to choose the model that "更新进度" asks.
@@ -15,7 +15,7 @@
 // How the sidebar talks to the host half: the sidebar still calls fetch('/api/...') and opens an EventSource, as it does in every host.
 // `sidebarBridge` below runs inside the embedded page and answers those with messages; this file turns the messages into
 // ctx.host.call(...) and turns ctx.host.on(...) pushes back into the events the sidebar expects.
-/* global __AGENT_THINGS_VERSION__, __AGENT_THINGS_SIDEBAR_HTML__, __AGENT_THINGS_FOUNDATION_JS__, __AGENT_THINGS_CARD_JS__ */
+/* global __AGENT_THINGS_VERSION__, __AGENT_THINGS_SIDEBAR_HTML__, __AGENT_THINGS_FOUNDATION__, __AGENT_THINGS_INSTALL_CARD__ */
 
 var React = require('react');
 var pluginClient = require('@oktamind/plugin-client');
@@ -28,8 +28,6 @@ var STATE_COLORS = { unstarted: '#9098a2', unfinished: '#c89b38', completed: '#5
 var CARD_KEY = 'progress';
 var PANEL_WIDTH = 340; // the shared card's own width (presentation.layout.panelWidth): the frame is exactly the card, nothing around it
 var CARD_MIN_HEIGHT = 120;
-var CARD_MAX_HEIGHT = 4000; // a sanity bound only: in the conversation the card shows in full; the popover passes its own limit (see popoverMaxHeight)
-var CARD_START_HEIGHT = 240;
 
 // ── Runs inside the embedded page ──────────────────────────────────────────────────────────────────────────────────
 // Must not use anything from the surrounding scope: it is serialized with toString() and injected as an inline script.
@@ -345,9 +343,9 @@ function makeProgressMark(store, themeStore, deps) {
     var ring = h('button', {
       type: 'button', 'aria-label': label + (item ? '，点击查看' : '，点击创建'), title: label, 'data-progress-mark': props.sessionId, 'data-theme-mode': theme.mode,
       'data-hover': state.hover || open ? 'true' : 'false',
-      onMouseEnter: function () { mark({ hover: true }); },
+      onMouseEnter: function () { mark({ hover: true }); if (deps.prefetchCard) deps.prefetchCard(props.sessionId); },
       onMouseLeave: function () { mark({ hover: false, press: false }); },
-      onPointerDown: function () { mark({ press: true }); },
+      onPointerDown: function () { mark({ press: true }); if (deps.prefetchCard) deps.prefetchCard(props.sessionId); },
       onPointerUp: function () { mark({ press: false }); },
       onFocus: function (event) { mark({ focus: Boolean(event && event.target && typeof event.target.matches === 'function' && event.target.matches(':focus-visible')) }); },
       onBlur: function () { mark({ focus: false }); },
@@ -373,190 +371,69 @@ function ProgressTabIcon(props) {
 }
 
 
-// ── The compact card: the shared card (installCodexSessionStatus) in an EmbeddedPage ─────────────────────────────────
-// Runs inside the embedded page. Must not use anything from the surrounding scope (serialized with toString()).
-// The card talks in JSON messages (update / clear / analyze / analysis-state …); each is forwarded to the host half as `rpc`,
-// the reply goes back into the card. The page reports its height so the React side can size the frame.
-function compactBridge() {
-  var CALL_TIMEOUT_MS = 60000;
-  var pending = {};
-  var serial = 0;
-  var host = window.oktamindHost;
-  var api = null;
-  var sessionId = '';
-  var title = '';
-  var mode = 'dark';
-  var closable = false;
-  var canOpenPane = false;
-  var maxHeight = 0; // 0: the whole card (in the conversation); > 0: the popover's limit, the card body scrolls inside it like the original
-  var lastHeight = 0;
-  var sizeWatched = false;
-  window.__agentThingsLang = 'zh';
+// ── The compact card: the shared card (installCodexSessionStatus) mounted directly in Shadow DOM ─────────────────────
+var CARD_CACHE_TTL_MS = 3000;
 
-  function send(message) { host.post(message); }
-  function call(op, args) {
-    return new Promise(function (resolve, reject) {
-      var id = ++serial;
-      var timer = setTimeout(function () {
-        if (!pending[id]) return;
-        delete pending[id];
-        reject(new Error('请求超时'));
-      }, CALL_TIMEOUT_MS);
-      pending[id] = { resolve: resolve, reject: reject, timer: timer };
-      send({ kind: 'call', id: id, op: op, args: args });
-    });
+function createCardCache(ctx) {
+  var entries = new Map();
+  var inFlight = new Map();
+  function get(sessionId) {
+    var entry = sessionId ? entries.get(sessionId) : null;
+    return entry ? entry.payload : null;
   }
-  function applyTokens(theme) {
-    if (!theme) return;
-    var root = document.documentElement;
-    if (theme.bg) root.style.setProperty('--background', theme.bg);
-    if (theme.fg) root.style.setProperty('--foreground', theme.fg);
-    if (theme.mutedFg) root.style.setProperty('--muted-foreground', theme.mutedFg);
-    if (theme.primary) {
-      root.style.setProperty('--primary', theme.primary);
-      root.style.setProperty('--agent-things-accent', theme.primary);
-      window.__agentThingsHostAccent = theme.primary;
-    }
-    if (theme.mode) {
-      mode = theme.mode;
-      root.setAttribute('data-color-mode', theme.mode);
-      root.style.setProperty('color-scheme', theme.mode);
+  function set(sessionId, payload) {
+    if (sessionId && payload && payload.snapshot && payload.analysisState) {
+      entries.set(sessionId, { payload: payload, fetchedAt: Date.now() });
     }
   }
-  function cardNode() { return document.getElementById('at-card'); }
-  // The shared card turns its own scrolling off when embedded (max-height:none, body overflow visible). Inside the popover it gets the
-  // original panel's behaviour back: the card is at most the given height and its body scrolls under the fixed title.
-  function applyMaxHeight() {
-    var node = cardNode();
-    var panelRoot = node && node.querySelector ? node.querySelector('[data-codex-session-status-panel]') : null;
-    var shadow = panelRoot && panelRoot.shadowRoot;
-    if (!shadow) return;
-    var style = shadow.getElementById ? shadow.getElementById('at-max-height') : null;
-    if (!maxHeight) { if (style) style.remove(); return; }
-    if (!style) { style = document.createElement('style'); style.id = 'at-max-height'; shadow.appendChild(style); }
-    style.textContent = '.shell{max-height:' + maxHeight + 'px}.panel-body{overflow:auto}';
+  function invalidate(sessionId) {
+    if (sessionId) entries.delete(sessionId);
+    else entries.clear();
   }
-  function reportSize() {
-    var node = cardNode();
-    if (!node || typeof node.getBoundingClientRect !== 'function') return;
-    var height = Math.ceil(node.getBoundingClientRect().height);
-    if (height > 0 && height !== lastHeight) { lastHeight = height; send({ kind: 'size', height: height }); }
-  }
-  function watchSize() {
-    if (sizeWatched) return;
-    sizeWatched = true;
-    if (typeof ResizeObserver === 'function') new ResizeObserver(reportSize).observe(cardNode());
-    else setInterval(reportSize, 400);
-  }
-  function showMessage(text) {
-    var node = cardNode();
-    if (!node) return;
-    node.textContent = '';
-    var line = document.createElement('div');
-    line.textContent = text;
-    line.style.cssText = 'padding:14px 16px;font:13px/1.5 system-ui,sans-serif;color:var(--muted-foreground,#888)';
-    node.appendChild(line);
-    reportSize();
-  }
-  function handleSend(raw) {
-    var message;
-    try { message = JSON.parse(raw); } catch (_error) { return; }
-    if (!message || typeof message !== 'object') return;
-    // Bookkeeping messages have nothing to ask the host.
-    if (message.type === 'panel-event' || message.type === 'cancel-request' || message.type === 'open-pane') {
-      if (message.requestId && api) api.reply({ requestId: message.requestId, ok: true });
-      return;
+  function fetch(sessionId, options) {
+    if (!sessionId) return Promise.resolve({ ok: false, error: '请先打开一个会话' });
+    var opts = options || {};
+    var maxAgeMs = typeof opts.maxAgeMs === 'number' ? opts.maxAgeMs : CARD_CACHE_TTL_MS;
+    var cached = entries.get(sessionId);
+    if (!opts.force && cached && Date.now() - cached.fetchedAt < maxAgeMs) {
+      return Promise.resolve({ ok: true, payload: cached.payload });
     }
-    call('rpc', { message: message }).then(function (reply) {
-      var body = reply && reply.body;
-      if (api && body) api.reply(body);
-    }, function (error) {
-      if (api) api.reply({ requestId: message.requestId, error: (error && error.message) || '请求失败' });
-    });
-  }
-  function mount(payload) {
-    if (api) { try { api.destroy(); } catch (_error) { /* the old card is gone either way */ } api = null; }
-    var container = cardNode();
-    container.textContent = '';
-    if (typeof window.installCodexSessionStatus !== 'function') { showMessage('进度卡片不可用'); return; }
-    api = window.installCodexSessionStatus('', null, {
-      container: container, key: payload.key, title: title || '会话进度', snapshot: payload.snapshot, analysisState: payload.analysisState,
-      session: payload.session, theme: mode, lang: 'zh', independent: true, streamConnected: true,
-      send: function (raw) { Promise.resolve().then(function () { handleSend(raw); }); },
-      // the same corner buttons as the original popover: 在侧栏打开 (when the host has a sidebar) and × (only inside the popover)
-      onClose: closable ? function () { send({ kind: 'close' }); } : undefined,
-      openPane: canOpenPane ? function () {
-        return call('openPane', {}).then(function (reply) {
-          if (!reply || reply.status !== 200) throw new Error((reply && reply.body && reply.body.error) || '打开侧栏失败');
-        });
-      } : undefined,
-    });
-    applyMaxHeight();
-    watchSize();
-    reportSize();
-  }
-  function load() {
-    if (!sessionId) { showMessage('请先打开一个会话'); return; }
-    var wanted = sessionId;
-    call('card', { sessionId: wanted }).then(function (reply) {
-      if (wanted !== sessionId) return;
-      if (reply && reply.status === 200 && reply.body) mount(reply.body);
-      else showMessage((reply && reply.body && reply.body.error) || '读取进度失败');
-    }, function (error) { if (wanted === sessionId) showMessage('读取进度失败：' + ((error && error.message) || '')); });
-  }
-
-  window.addEventListener('oktamind-host-message', function (event) {
-    var message = event.detail;
-    if (!message || typeof message !== 'object') return;
-    if (message.kind === 'result') {
-      var entry = pending[message.id];
-      if (!entry) return;
-      delete pending[message.id];
-      clearTimeout(entry.timer);
-      entry.resolve(message.response);
-    } else if (message.kind === 'init' || message.kind === 'session') {
-      sessionId = message.sessionId || '';
-      title = message.title || '';
-      if (message.kind === 'init') {
-        closable = message.closable === true; canOpenPane = message.openPane === true;
-        maxHeight = typeof message.maxHeight === 'number' && message.maxHeight > 0 ? Math.floor(message.maxHeight) : 0;
+    if (inFlight.has(sessionId)) return inFlight.get(sessionId);
+    var promise = ctx.host.call('getCard', { sessionId: sessionId }).then(function (response) {
+      if (response && response.status === 200 && response.body) {
+        set(sessionId, response.body);
+        return { ok: true, payload: response.body };
       }
-      if (message.theme) applyTokens(message.theme);
-      load();
-    } else if (message.kind === 'theme') {
-      applyTokens(message.theme);
-      if (api && typeof api.setTheme === 'function') { try { api.setTheme(mode); } catch (_error) { /* cosmetic */ } }
-    } else if (message.kind === 'card') {
-      var payload = message.payload;
-      if (!payload) return;
-      if (!api) { mount(payload); return; }
-      api.receiveCardEvent({ snapshot: payload.snapshot, analysisState: payload.analysisState, session: payload.session });
-      reportSize();
-    }
-  });
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { send({ kind: 'ready' }); }, { once: true });
-  else send({ kind: 'ready' });
+      return { ok: false, error: (response && response.body && response.body.error) || '读取进度失败' };
+    }, function (error) {
+      return { ok: false, error: errorText(error, '读取进度失败') };
+    }).then(function (result) {
+      if (inFlight.get(sessionId) === promise) inFlight.delete(sessionId);
+      return result;
+    });
+    inFlight.set(sessionId, promise);
+    return promise;
+  }
+  function prefetch(sessionId) {
+    if (sessionId) fetch(sessionId).catch(function () { /* prefetch is best-effort */ });
+  }
+  return { get: get, set: set, invalidate: invalidate, fetch: fetch, prefetch: prefetch };
 }
 
-function scriptSafe(code) { return String(code || '').replace(/<\/(script)/gi, '<\\/$1'); }
-
-/** The page of the compact card: the shared presentation rules, the shared card renderer, and compactBridge. */
-function composeCompactHtml(deps, theme) {
-  var mode = theme && theme.mode === 'light' ? 'light' : 'dark';
-  var foundation = '(function(){var module={exports:{}};var exports=module.exports;\n' + scriptSafe(deps.foundation) + '\n' +
-    'if(module.exports&&typeof module.exports.createPresentation==="function"){window.__agentThingsLang="zh";window.__agentThingsCreatePresentation=module.exports.createPresentation;window.__agentThingsPresentation=module.exports.createPresentation("zh");}})();';
-  return '<!DOCTYPE html>\n<html lang="zh-CN" data-color-mode="' + mode + '" style="color-scheme:' + mode + '">\n<head>\n<meta charset="utf-8">\n' +
-    '<style>html,body{margin:0;padding:0;background:transparent}#at-card{display:block;width:100%}</style>\n' +
-    '<script>' + foundation + '<\/script>\n' +
-    '<script>' + scriptSafe(deps.card) + '<\/script>\n' +
-    '</head>\n<body><div id="at-card"></div>\n<script>(' + compactBridge.toString() + ')();<\/script>\n</body>\n</html>';
-}
-
-function clampHeight(value, limit) {
-  var height = Number(value);
-  if (!isFinite(height)) return CARD_START_HEIGHT;
-  var max = typeof limit === 'number' && limit > 0 ? Math.min(limit, CARD_MAX_HEIGHT) : CARD_MAX_HEIGHT;
-  return Math.max(CARD_MIN_HEIGHT, Math.min(max, Math.ceil(height)));
+function buildFallbackPayload(sessionId, item) {
+  var key = JSON.stringify(['local', 'local:' + sessionId]);
+  var records = {};
+  if (item) {
+    records[key] = { state: item.state, progress: typeof item.progress === 'number' ? item.progress : null, note: '', updatedAt: null, revision: 0 };
+  }
+  return {
+    key: key,
+    sessionId: sessionId,
+    lang: 'zh',
+    session: { key: key, capabilities: { read: true, save: true, clear: true, analyze: true, watch: true, locate: false, update: false } },
+    analysisState: { revision: -1, timeline: [], tasks: [] },
+    snapshot: { version: 1, revision: -1, lang: 'zh', records: records, analyzingKeys: [] },
+  };
 }
 
 // The original panel is at most the window height minus a margin (max-height: calc(100vh - 16px)); the popover keeps the same room.
@@ -567,66 +444,145 @@ function popoverMaxHeight() {
 
 function errorText(error, fallback) { return (error && error.message) || fallback; }
 
-function makeCompactCard(ctx, themeStore, deps) {
-  var EmbeddedPage = pluginUi.EmbeddedPage;
+function showCardMessage(container, text) {
+  if (!container) return;
+  container.textContent = '';
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    var line = document.createElement('div');
+    line.textContent = text;
+    line.style.cssText = 'padding:14px 16px;font:13px/1.5 system-ui,sans-serif;color:var(--muted-foreground,#888)';
+    container.appendChild(line);
+  } else {
+    container.textContent = text;
+  }
+}
+
+function makeCompactCard(ctx, store, themeStore, deps) {
+  var useLayout = React.useLayoutEffect || React.useEffect;
   return function CompactCard(props) {
     var sessionId = props.sessionId ? String(props.sessionId) : '';
     var title = props.title || '会话进度';
-    var handleRef = React.useRef(null);
-    var heightState = React.useState(CARD_START_HEIGHT);
-    var height = heightState[0];
-    var setHeight = heightState[1];
+    var maxHeight = typeof props.maxHeight === 'number' && props.maxHeight > 0 ? Math.floor(props.maxHeight) : 0;
+    var containerRef = React.useRef(null);
+    var apiRef = React.useRef(null);
     var canOpen = Boolean(ctx.workbench && typeof ctx.workbench.open === 'function');
-    var live = React.useRef({ sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened, maxHeight: props.maxHeight });
-    live.current = { sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened, maxHeight: props.maxHeight };
-    var html = React.useMemo(function () { return composeCompactHtml(deps, themeStore.get()); }, []);
-    var post = React.useCallback(function (message) { try { handleRef.current && handleRef.current.post(message); } catch (_error) { /* the page may be gone */ } }, []);
+    var live = React.useRef({ sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened });
+    live.current = { sessionId: sessionId, title: title, onClose: props.onClose, onOpened: props.onOpened };
 
-    var onMessage = React.useCallback(function (data) {
-      if (!data || typeof data !== 'object') return;
-      if (data.kind === 'ready') {
-        post({ kind: 'init', sessionId: live.current.sessionId, title: live.current.title, theme: themeStore.get(), closable: typeof live.current.onClose === 'function', openPane: canOpen, maxHeight: live.current.maxHeight || 0 });
-      } else if (data.kind === 'close') {
-        if (typeof live.current.onClose === 'function') live.current.onClose();
-      } else if (data.kind === 'size') {
-        setHeight(clampHeight(data.height, live.current.maxHeight));
-      } else if (data.kind === 'call') {
-        if (data.op === 'openPane') {
-          var opened = false;
-          try { opened = ctx.workbench.open(CARD_KEY, { sessionId: live.current.sessionId }) === true; } catch (_error) { opened = false; }
-          post({ kind: 'result', id: data.id, response: opened ? { status: 200, body: { ok: true } } : { status: 409, body: { error: '当前设备没有右侧栏' } } });
-          if (opened && typeof live.current.onOpened === 'function') live.current.onOpened();
+    useLayout(function () {
+      var container = containerRef.current;
+      if (!container) return undefined;
+      var disposed = false;
+      container.textContent = '';
+
+      if (!sessionId) {
+        showCardMessage(container, '请先打开一个会话');
+        return undefined;
+      }
+      var installCard = deps.installCard;
+      if (typeof installCard !== 'function') {
+        showCardMessage(container, '进度卡片不可用');
+        return undefined;
+      }
+
+      var cached = deps.cardCache.get(sessionId);
+      var initial = cached || buildFallbackPayload(sessionId, store.get(sessionId));
+      var api = null;
+
+      function handleSend(raw) {
+        var message;
+        try { message = JSON.parse(raw); } catch (_error) { return; }
+        if (!message || typeof message !== 'object') return;
+        if (message.type === 'panel-event' || message.type === 'cancel-request' || message.type === 'open-pane') {
+          if (message.requestId && api) api.reply({ requestId: message.requestId, ok: true });
           return;
         }
-        var method = data.op === 'card' ? 'getCard' : data.op === 'rpc' ? 'rpc' : '';
-        if (!method) { post({ kind: 'result', id: data.id, response: { status: 404, body: { error: 'Not found' } } }); return; }
-        ctx.host.call(method, data.args && typeof data.args === 'object' ? data.args : {}).then(
-          function (response) { post({ kind: 'result', id: data.id, response: response }); },
-          function (error) { post({ kind: 'result', id: data.id, response: { status: 500, body: { error: errorText(error, '操作失败') } } }); });
+        ctx.host.call('rpc', { message: message }).then(function (reply) {
+          if (disposed || !api) return;
+          var body = reply && reply.body;
+          if (body) {
+            deps.cardCache.set(sessionId, body);
+            api.reply(body);
+          }
+        }, function (error) {
+          if (!disposed && api) api.reply({ requestId: message.requestId, error: errorText(error, '请求失败') });
+        });
       }
-    }, [post, canOpen]);
 
-    React.useEffect(function () { post({ kind: 'session', sessionId: sessionId, title: title }); }, [sessionId, title, post]);
+      api = installCard('', null, {
+        container: container,
+        key: initial.key,
+        title: title,
+        snapshot: initial.snapshot,
+        analysisState: initial.analysisState,
+        session: initial.session,
+        theme: themeStore.get().mode,
+        lang: 'zh',
+        independent: true,
+        streamConnected: true,
+        presentation: deps.presentation,
+        getAccent: function () { return themeStore.get().primary; },
+        maxHeight: maxHeight,
+        onClose: typeof live.current.onClose === 'function' ? function () { live.current.onClose(); } : undefined,
+        openPane: canOpen ? function () {
+          var opened = false;
+          try { opened = ctx.workbench.open(CARD_KEY, { sessionId: live.current.sessionId }) === true; } catch (_error) { opened = false; }
+          if (!opened) return Promise.reject(new Error('当前设备没有右侧栏'));
+          if (typeof live.current.onOpened === 'function') live.current.onOpened();
+          return Promise.resolve({ ok: true });
+        } : undefined,
+        send: function (raw) { Promise.resolve().then(function () { if (!disposed) handleSend(raw); }); },
+      });
+      apiRef.current = api;
+
+      deps.cardCache.fetch(sessionId, { force: Boolean(cached) }).then(function (result) {
+        if (disposed || !api) return;
+        if (result.ok && result.payload) {
+          api.receiveCardEvent({ snapshot: result.payload.snapshot, analysisState: result.payload.analysisState, session: result.payload.session });
+        } else if (!cached && !store.get(sessionId)) {
+          api.destroy();
+          api = null;
+          apiRef.current = null;
+          showCardMessage(container, '读取进度失败：' + (result.error || ''));
+        }
+      });
+
+      return function () {
+        disposed = true;
+        apiRef.current = null;
+        if (api) {
+          try { api.destroy(); } catch (_error) { /* the old card is gone either way */ }
+          api = null;
+        }
+      };
+    }, [sessionId, title, maxHeight, canOpen]);
 
     // pushes from the host half: this session changed (a run started or ended, the model or the user wrote), or the link came back
     React.useEffect(function () {
       var refresh = function () {
         if (!live.current.sessionId) return;
-        ctx.host.call('getCard', { sessionId: live.current.sessionId }).then(function (response) {
-          if (response && response.status === 200 && response.body) post({ kind: 'card', payload: response.body });
-        }, function () { /* the next push refreshes it */ });
+        deps.cardCache.fetch(live.current.sessionId, { force: true }).then(function (result) {
+          if (result.ok && result.payload && apiRef.current) {
+            apiRef.current.receiveCardEvent({ snapshot: result.payload.snapshot, analysisState: result.payload.analysisState, session: result.payload.session });
+          }
+        });
       };
       var offSession = ctx.host.on('session', function (payload) { if (payload && payload.sessionId === live.current.sessionId) refresh(); });
       var offReconnect = ctx.host.on('host.reconnected', refresh);
       return function () { offSession(); offReconnect(); };
-    }, [post]);
+    }, [sessionId]);
 
     // light / dark and the accent follow the host page
-    React.useEffect(function () { return themeStore.subscribe(function () { post({ kind: 'theme', theme: themeStore.get() }); }); }, [post]);
+    React.useEffect(function () {
+      return themeStore.subscribe(function () {
+        if (apiRef.current && typeof apiRef.current.setTheme === 'function') {
+          try { apiRef.current.setTheme(themeStore.get().mode); } catch (_error) { /* cosmetic */ }
+        }
+      });
+    }, []);
 
     // The frame is the card and nothing else: the shared card draws its own surface, border and corner buttons, as in the original.
-    return h('div', { 'data-progress-card': sessionId, style: { width: PANEL_WIDTH, maxWidth: '100%', height: height + 'px' } },
-      h(EmbeddedPage, { html: html, title: title, className: 'h-full w-full', onMessage: onMessage, handleRef: handleRef }));
+    return h('div', { 'data-progress-card': sessionId, ref: containerRef, style: { width: PANEL_WIDTH, maxWidth: '100%' } });
   };
 }
 
@@ -821,33 +777,48 @@ function makeProgressCard(ctx, deps) {
 // ── Entry ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 function apply(ctx) {
   var store = createProgressStore();
+  var cardCache = createCardCache(ctx);
   var disposed = false;
 
   function resync(attempt) {
     ctx.host.call('watch', {}).then(function (response) {
       if (disposed) return;
-      if (response && response.status === 200 && response.body) store.replace(response.body.items || {});
+      if (response && response.status === 200 && response.body) {
+        cardCache.invalidate();
+        store.replace(response.body.items || {});
+      }
     }, function () {
       // The host half may still be starting; try a few more times, then rely on pushes and the next reconnect.
       if (!disposed && attempt < 3) setTimeout(function () { resync(attempt + 1); }, 1500 * (attempt + 1));
     });
   }
 
-  ctx.host.on('summary', function (payload) { if (payload && payload.items) store.merge(payload.items); });
-  ctx.host.on('host.reconnected', function () { resync(0); });
+  ctx.host.on('summary', function (payload) {
+    if (payload && payload.items) {
+      Object.keys(payload.items).forEach(function (id) { cardCache.invalidate(id); });
+      store.merge(payload.items);
+    }
+  });
+  ctx.host.on('host.reconnected', function () { cardCache.invalidate(); resync(0); });
   resync(0);
 
   var themeStore = createThemeStore(readHostTheme);
-  var CompactCard = makeCompactCard(ctx, themeStore, {
-    foundation: typeof __AGENT_THINGS_FOUNDATION_JS__ === 'string' ? __AGENT_THINGS_FOUNDATION_JS__ : '',
-    card: typeof __AGENT_THINGS_CARD_JS__ === 'string' ? __AGENT_THINGS_CARD_JS__ : '',
+  var presentation = typeof __AGENT_THINGS_FOUNDATION__ !== 'undefined' && __AGENT_THINGS_FOUNDATION__ && typeof __AGENT_THINGS_FOUNDATION__.createPresentation === 'function'
+    ? __AGENT_THINGS_FOUNDATION__.createPresentation('zh')
+    : null;
+  var installCard = (ctx && typeof ctx._installCard === 'function' ? ctx._installCard : null)
+    || (typeof __AGENT_THINGS_INSTALL_CARD__ === 'function' ? __AGENT_THINGS_INSTALL_CARD__ : null);
+  var CompactCard = makeCompactCard(ctx, store, themeStore, {
+    presentation: presentation,
+    installCard: installCard,
+    cardCache: cardCache,
   });
   var openCard = function (sessionId) {
     try { return Boolean(ctx.workbench && typeof ctx.workbench.open === 'function' && ctx.workbench.open(CARD_KEY, { sessionId: sessionId })); } catch (_error) { return false; }
   };
 
   ctx.slots.inject('sidebar.session.row.leading', function () {
-    return ctx.slots.register({ name: 'progress-mark', id: 'progress-mark', order: 0 }, makeProgressMark(store, themeStore, { CompactCard: CompactCard, openCard: openCard }));
+    return ctx.slots.register({ name: 'progress-mark', id: 'progress-mark', order: 0 }, makeProgressMark(store, themeStore, { CompactCard: CompactCard, openCard: openCard, prefetchCard: cardCache.prefetch }));
   });
   ctx.slots.inject('sidebar.right.pane.tab', function () {
     return ctx.slots.register({ name: 'progress-card', key: CARD_KEY, title: '进度', icon: ProgressTabIcon }, makeProgressCard(ctx, { sidebarHtml: __AGENT_THINGS_SIDEBAR_HTML__, themeStore: themeStore }));
@@ -859,12 +830,12 @@ function apply(ctx) {
     return ctx.slots.register({ name: 'analysis-settings', key: ctx.pluginId || 'session-progress' }, makeAnalysisSettings(ctx));
   });
 
-  return function teardown() { disposed = true; store.clear(); };
+  return function teardown() { disposed = true; cardCache.invalidate(); store.clear(); };
 }
 
 module.exports = {
   apply: apply,
   version: typeof __AGENT_THINGS_VERSION__ === 'string' ? __AGENT_THINGS_VERSION__ : '',
   // Exposed for tests only; OKtaMind calls apply(ctx).
-  _internals: { sidebarBridge: sidebarBridge, compactBridge: compactBridge, composeSidebarHtml: composeSidebarHtml, composeCompactHtml: composeCompactHtml, createProgressStore: createProgressStore, createThemeStore: createThemeStore, readHostTheme: readHostTheme, STATE_COLORS: STATE_COLORS },
+  _internals: { sidebarBridge: sidebarBridge, composeSidebarHtml: composeSidebarHtml, createProgressStore: createProgressStore, createThemeStore: createThemeStore, createCardCache: createCardCache, buildFallbackPayload: buildFallbackPayload, readHostTheme: readHostTheme, STATE_COLORS: STATE_COLORS },
 };

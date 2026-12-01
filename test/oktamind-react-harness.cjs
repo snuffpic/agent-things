@@ -90,6 +90,9 @@ function createHarness() {
     }
     const children = node.children.map((child, index) => expand(child, `${path}/${index}`)).flat().filter((child) => child !== null);
     if (node.type === Fragment) return children;
+    if (node.props?.ref && typeof node.props.ref === 'object' && !node.props.ref.current) {
+      node.props.ref.current = { nodeType: 1, textContent: '', children: [], append(...nodes) { this.children.push(...nodes); }, appendChild(n) { this.children.push(n); return n; }, setAttribute() {}, removeAttribute() {} };
+    }
     return { type: node.type, props: node.props, children };
   }
 
@@ -125,7 +128,7 @@ function createHarness() {
     } finally { rendering = false; }
   }
 
-  const React = { createElement, Fragment, useState, useRef, useMemo, useCallback, useEffect, useSyncExternalStore };
+  const React = { createElement, Fragment, useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect: useEffect, useSyncExternalStore };
 
   function mount(element) {
     rootElement = element;

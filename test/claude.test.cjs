@@ -227,3 +227,175 @@ test('Claude transcript sanitization drops isMeta, strips multi-part reminders, 
   assert.equal(turns[1].items[0].content[0].text, '按新方案修复标题和清洗逻辑');
   assert.equal(turns[1].items[1].text, '已完成修复');
 });
+
+test('Claude dehydration collapses mid-session compact summaries, interim subagent blurbs, and long Markdown tables while preserving prefix hashes', () => {
+  const { extractHistory } = require('../src/analysis-history.cjs');
+  const tableLines = [
+    '| 文件 | 改动 | 状态 |',
+    '| :--- | :--- | :--- |',
+    ...Array.from({ length: 10 }, (_, idx) => `| file-${idx}.js | update line ${idx} | done |`),
+  ].join('\n');
+
+  const prefixMessages = [
+    {
+      uuid: 'c1',
+      type: 'user',
+      isCompactSummary: true,
+      message: { content: `This session is being continued from a previous conversation.\nSummary:\n${'1. Initial goal details.\n'.repeat(10)}` },
+    },
+    { uuid: 'a-c1', type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '已恢复初始目标上下文' }] } },
+    { uuid: 'u1', type: 'user', message: { content: '开始第 1 步并派发子代理' } },
+    {
+      uuid: 'a-interim-substantive',
+      type: 'assistant',
+      message: {
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: `宿主侧已合入 14 行改动并交付。\n${'中间详细排查日志与对照内容。\n'.repeat(120)}末尾结论：沙箱测试全部通过。` }],
+      },
+    },
+    {
+      uuid: 'a-interim-noise',
+      type: 'assistant',
+      message: { stop_reason: 'end_turn', content: [{ type: 'text', text: "The sub-agent's result is interim: the regression suite is still running in its worktree." }] },
+    },
+    {
+      uuid: 'a-final',
+      type: 'assistant',
+      message: { stop_reason: 'end_turn', content: [{ type: 'text', text: `第 1 步已验收。\n${tableLines}\n全部完成。` }] },
+    },
+    {
+      uuid: 'c2-mid',
+      type: 'user',
+      isCompactSummary: true,
+      message: { content: `This session is being continued from a previous conversation.\nSummary:\n${'Repeated old summary. '.repeat(200)}` },
+    },
+    { uuid: 'a-after-c2', type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '继续执行第 2 步并已推送' }] } },
+  ];
+
+  const turnsN = transcriptTurns(prefixMessages);
+  assert.equal(turnsN.length, 3);
+  assert.match(turnsN[0].items[0].content[0].text, /^\[前情摘要\]\nSummary:/);
+  assert.equal(turnsN[2].items[0].content[0].text, '[上下文已压缩，前文已包含于历史]');
+  assert.equal(turnsN[2].items[1].text, '继续执行第 2 步并已推送');
+
+  // Round 2: substantive interim answer kept & compressed <= 950 chars, pure interim noise dropped, final answer kept with collapsed table
+  const r2Answers = turnsN[1].items.filter(item => item.type === 'agentMessage');
+  assert.equal(r2Answers.length, 2);
+  assert.ok(r2Answers[0].text.length <= 950);
+  assert.match(r2Answers[0].text, /宿主侧已合入/);
+  assert.match(r2Answers[0].text, /沙箱测试全部通过/);
+  assert.doesNotMatch(r2Answers.map(a => a.text).join('\n'), /result is interim/);
+  assert.match(r2Answers[1].text, /表格共 10 行数据已折叠/);
+
+  // Prefix invariance: appending turn N+1 must not alter any of the first N turnHashes
+  const withNext = [
+    ...prefixMessages,
+    { uuid: 'u-next', type: 'user', message: { content: '开始第 3 步' } },
+    { uuid: 'a-next', type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '第 3 步进行中' }] } },
+  ];
+  const extN = extractHistory({ hostId: 'local', threadId: 't', turns: turnsN });
+  const extNext = extractHistory({ hostId: 'local', threadId: 't', turns: transcriptTurns(withNext) });
+  assert.deepEqual(extNext.turnHashes.slice(0, extN.turnHashes.length), extN.turnHashes);
+});
+
+test('claude-harness extractRowTitle deduplicates doubled sidebar label text', () => {
+  const vm = require('node:vm');
+  const harnessCode = fs.readFileSync(path.join(__dirname, '../src/harnesses/claude/claude-harness.js'), 'utf8');
+  const fakeWindow = { addEventListener: () => {}, removeEventListener: () => {}, location: { pathname: '/' } };
+  const fakeDoc = { documentElement: { dataset: {}, style: { setProperty: () => {} } } };
+  const ctx = { window: fakeWindow, document: fakeDoc, globalThis: fakeWindow, getComputedStyle: () => ({ paddingInlineStart: '0px', position: 'static' }), setInterval: () => 0, clearInterval: () => {} };
+  vm.createContext(ctx);
+  vm.runInContext(harnessCode, ctx);
+  const { extractRowTitle } = fakeWindow.__sessionStatusHarness;
+
+  const doubledRow = { querySelector: () => ({ textContent: '桌面代理交接桌面代理交接', innerText: '桌面代理交接' }) };
+  assert.equal(extractRowTitle(doubledRow, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+
+  const doubledWithoutInnerText = { querySelector: () => ({ textContent: '桌面代理交接桌面代理交接' }) };
+  assert.equal(extractRowTitle(doubledWithoutInnerText, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+
+  const multilineDoubled = { querySelector: () => ({ textContent: '桌面代理交接\n桌面代理交接' }) };
+  assert.equal(extractRowTitle(multilineDoubled, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+
+  const puaSpace = { querySelector: () => ({ innerText: '桌面代理交接 \uF003', textContent: '桌面代理交接 \uF003' }) };
+  assert.equal(extractRowTitle(puaSpace, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+
+  const puaNewline = { querySelector: () => ({ innerText: '桌面代理交接\n\uF003' }) };
+  assert.equal(extractRowTitle(puaNewline, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+
+  const puaDoubled = { querySelector: () => ({ textContent: '桌面代理交接桌面代理交接\uF003' }) };
+  assert.equal(extractRowTitle(puaDoubled, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+
+  const supplementaryAndZeroWidth = { querySelector: () => ({ innerText: '桌面\u200B代理交接 \u{F0123}' }) };
+  assert.equal(extractRowTitle(supplementaryAndZeroWidth, { textContent: 'fallback' }, '会话'), '桌面代理交接');
+});
+
+test('claude-harness reconcile prefers snapshot.sessionTitles over noisy DOM title', () => {
+  const vm = require('node:vm');
+  const harnessCode = fs.readFileSync(path.join(__dirname, '../src/harnesses/claude/claude-harness.js'), 'utf8');
+  const button = { style: { paddingInlineStart: '0px' }, getAttribute: () => null, closest: () => row };
+  const row = {
+    tagName: 'DIV',
+    isConnected: true,
+    style: { position: 'static' },
+    getAttribute: () => null,
+    closest: selector => (selector === '[data-row-key]' ? { getAttribute: () => 'code:local_abc' } : selector === '[data-row]' ? row : null),
+    querySelectorAll: selector => (selector === '[data-row-main-button]' ? [button] : []),
+    querySelector: () => ({ innerText: '脏DOM标题 \uF003', textContent: '脏DOM标题 \uF003', getAttribute: () => null }),
+    append: () => {},
+    addEventListener: () => {},
+  };
+  const fakeWindow = { addEventListener: () => {}, removeEventListener: () => {}, location: { pathname: '/' } };
+  const fakeDoc = {
+    documentElement: { dataset: {}, style: { setProperty: () => {} } },
+    querySelectorAll: selector => (selector === '.dframe-sidebar .df-session-list [data-row]' ? [row] : []),
+    createElement: () => ({ className: '', style: { cssText: '' } }),
+  };
+  const ctx = {
+    window: fakeWindow,
+    document: fakeDoc,
+    globalThis: fakeWindow,
+    getComputedStyle: node => (node === button ? { paddingInlineStart: '0px' } : { position: 'static' }),
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(harnessCode, ctx);
+
+  const mounted = new Map();
+  const dummyBtn = { addEventListener: () => {} };
+  fakeWindow.__sessionStatusHarness.reconcile({
+    mounted,
+    unmount: () => {},
+    attachHost: () => ({ host: { isConnected: true }, button: dummyBtn, original: {} }),
+    paint: () => {},
+    paintVisibility: () => {},
+    openPanel: () => {},
+    closePanel: () => {},
+    isPanelEntry: () => false,
+    getSnapshot: () => ({ sessionTitles: { local_abc: '桌面代理交接' } }),
+  });
+  assert.equal(mounted.get(row).title, '桌面代理交接');
+});
+
+test('ClaudeService syncSnapshot includes clean local sessionTitles mapping', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-titles-test-'));
+  try {
+    const service = new ClaudeService({
+      port: 0,
+      stateFile: path.join(directory, 'state.json'),
+      localSource: {
+        loadSessions: () => [
+          { sessionId: 'local_1', title: ' 桌面代理交接 ' },
+          { sessionId: 'local_empty', title: '   ' },
+          { sessionId: null, title: 'ignored' },
+        ],
+        resolve: () => null,
+      },
+    });
+    const snapshot = service.syncSnapshot();
+    assert.deepEqual(snapshot.sessionTitles, { local_1: '桌面代理交接' });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0 (2026-12-01)
+
+- **Cross-host transcript dehydration**: Added prefix-invariant Claude dehydration (retaining only the initial compact summary, replacing mid-session duplicate summaries, dropping pure interim subagent blurbs, and bounding message lengths), idempotent long Markdown table folding in shared `analysis-history.cjs`, and unified message length caps in Antigravity and DeepSeek Harness—cutting long-session analysis payload and latency dramatically without invalidating incremental checkpoints.
+- **Claude sidebar title deduplication & icon-glyph cleanup**: Published clean local session titles via `syncSnapshot().sessionTitles`, stripped Unicode Private Use Area icon glyphs (such as `U+F003`) and zero-width characters before deduplication in `claude-harness.js`, and kept open popover headings synced in `session-status.js`.
+- **OKtaMind instant Shadow DOM compact cards**: Replaced per-open `EmbeddedPage` iframe cold starts and fixed `240px` placeholders for sidebar popovers and `/things` cards with direct in-page Shadow DOM mounting via inlined `installCodexSessionStatus`, paired with hover/pointerDown `getCard` prefetch caching and instant first-frame rendering.
+- **OKtaMind update checks & npm plugin distribution**: Enabled 1-hour cached and manual npm version checks (`agent-things/latest`) across OKtaMind popovers, `/things` cards, and the workbench sidebar with manual-upgrade-only notices (`canUpgrade: false`, no automatic self-upgrade); included `outputs/oktamind/session-progress/**/*` in the `agent-things` npm package with `"oktamindPlugin"` metadata for direct npm-based installation in OKtaMind.
+
+---
+
+- **全端长会话分析脱水优化**：实现 Claude 三层前缀不变脱水（仅保留首条前情摘要、中途重复 `/compact` 摘要占位折叠、过滤子代理纯过渡播报、收口单条长度），在公共清洗层（`analysis-history.cjs`）增加幂等长 Markdown 表格折叠，并统一收口 Antigravity 与 DeepSeek Harness 单条文本上限，在不破坏增量检查点的前提下大幅压缩体积与分析耗时。
+- **Claude 侧栏标题去重与异常符号净化**：后端快照新增本地权威 `sessionTitles` 映射，前端 `claude-harness.js` 在去重前自动剔除 Unicode 私有使用区图标字形（如 `U+F003`）与零宽控制字符，`session-status.js` 同步实时更新浮层标题，彻底消除重复标题与末尾乱码符号。
+- **OKtaMind 精简卡片直出 Shadow DOM 秒开**：移除侧栏圆环 Popover 与 `/things` 对话流卡片的 `EmbeddedPage`（iframe）冷启动及 `240px` 固定占位，改为内联 `installCodexSessionStatus` 在 `useLayoutEffect` 中直接挂载 Shadow DOM，结合悬停预取缓存与首帧即时渲染，实现零白屏、零高度跳变。
+- **OKtaMind 版本检查更新与 npm 插件分发**：OKtaMind 精简卡片与右侧工作台面板接入对齐其他端的 1 小时缓存与手动「检查更新」（仅提示新版本与手动更新指引，不做自动升级）；同时将 `outputs/oktamind/session-progress/**/*` 正式纳入 `agent-things` npm 发布包并在 `package.json` 声明 `oktamindPlugin` 路径，支持 OKtaMind 通过 npm 安装与更新。
+
 ## 1.3.8 (2026-12-01)
 
 - **Long-context analysis task-ID resilience**: Sanitized model-returned `knownTaskId` and `removedTaskIds` before ledger merge (`src/analysis-service.cjs`)—recovering slightly misquoted UUIDs by unique task title match, deduplicating repeated updates, resolving update-vs-remove collisions, and safely demoting unknown IDs to new tasks—so long-session updates never abort with "Conflicting task identifier".

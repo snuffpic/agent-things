@@ -2,12 +2,11 @@
 // The page half of the OKtaMind parity features, run from the built dist/client.js against stand-ins for React, @oktamind/plugin-ui
 // (Popover, EmbeddedPage …) and ctx (slots, host, workbench). test/oktamind-react-harness.cjs gives the stand-in React real hook semantics,
 // so clicks, state, effects and re-renders after a push or a theme change are the plugin's own code running.
-// The card inside the embedded page is driven in a vm (compactBridge) with a recording stand-in for the shared card renderer.
+// Compact cards (Popover and /things) mount directly into Shadow DOM via the inlined shared renderer; only the workbench tab uses EmbeddedPage.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 const { buildPlugin } = require('./oktamind-support.cjs');
 const { createHarness, findAll, fakeEvent, settle } = require('./oktamind-react-harness.cjs');
 
@@ -15,17 +14,21 @@ const plugin = buildPlugin();
 test.after(() => plugin.cleanup());
 const clientCode = fs.readFileSync(path.join(plugin.pluginDir, 'dist/client.js'), 'utf8');
 
-function loadClient(requireImpl) {
+function loadClient(requireImpl, hostWindow) {
   let loaded = null;
-  new Function('window', clientCode)({ __ModuleLoader__: { load: module => { loaded = module; } } });
+  const loader = { load: module => { loaded = module; } };
+  const targetWindow = hostWindow || {};
+  targetWindow.__ModuleLoader__ = loader;
+  new Function('window', clientCode)(targetWindow);
   return loaded.factory(requireImpl);
 }
 
-/** Everything the plugin needs from the host, with the hooks real React semantics and recording UI stand-ins. */
-function setup({ withPopover = true, withWorkbench = true, hostCall } = {}) {
+/** Everything the plugin needs from the host, with real hook semantics and recording UI/card stand-ins. */
+function setup({ withPopover = true, withWorkbench = true, useRealCard = false, hostWindow = null, hostCall } = {}) {
   const { React, mount } = createHarness();
   const h = React.createElement;
-  const pages = []; // every EmbeddedPage that was drawn: { html, title, posted, props }
+  const pages = []; // every EmbeddedPage drawn (only the workbench tab now)
+  const cards = []; // every installCodexSessionStatus invocation (Popover and /things compact card)
   const ui = {
     EmbeddedPage: (props) => {
       let page = pages.find(item => item.handleRef === props.handleRef);
@@ -45,7 +48,7 @@ function setup({ withPopover = true, withWorkbench = true, hostCall } = {}) {
   }
   const session = { id: 's1', title: '会话一' };
   const requireImpl = name => ({ react: React, '@oktamind/plugin-ui': ui, '@oktamind/plugin-client': { useCurrentSession: () => session } })[name];
-  const exports = loadClient(requireImpl);
+  const exports = loadClient(requireImpl, hostWindow);
   const registered = [];
   const handlers = new Map();
   const hostCalls = [];
@@ -64,13 +67,32 @@ function setup({ withPopover = true, withWorkbench = true, hostCall } = {}) {
       on(type, handler) { handlers.set(type, [...(handlers.get(type) || []), handler]); return () => handlers.set(type, handlers.get(type).filter(item => item !== handler)); },
     },
   };
+  if (!useRealCard) {
+    ctx._installCard = (version, restored, options) => {
+      const api = {
+        version,
+        restored,
+        options,
+        replies: [],
+        events: [],
+        themes: [],
+        destroyed: false,
+        reply: message => api.replies.push(message),
+        receiveCardEvent: value => api.events.push(value),
+        setTheme: mode => api.themes.push(mode),
+        destroy: () => { api.destroyed = true; },
+      };
+      cards.push(api);
+      return api;
+    };
+  }
   if (withWorkbench) ctx.workbench = { open: (key, options) => { opened.push({ key, options }); return setup.openResult; } };
   setup.openResult = true;
   const teardown = exports.apply(ctx);
   const component = slot => registered.find(entry => entry.slot === slot).component;
   const descriptor = slot => registered.find(entry => entry.slot === slot).descriptor;
   return {
-    React, h, mount, pages, ui, ctx, exports, registered, hostCalls, opened, teardown, component, descriptor,
+    React, h, mount, pages, cards, ui, ctx, exports, registered, hostCalls, opened, teardown, component, descriptor,
     emit: (type, payload) => (handlers.get(type) || []).forEach(handler => handler(payload, { sessionId: null })),
   };
 }
@@ -79,7 +101,7 @@ const textOf = node => (typeof node === 'string' ? node : Array.isArray(node) ? 
 const item = (state, progress, extra = {}) => ({ sessionId: 's1', state, progress, totalTasks: 4, completedTasks: 1, ...extra });
 const ringColorOf = (root, id) => findAll(root.find(byProp('data-progress-anchor', id)), node => node.type === 'circle').at(-1).props.stroke;
 
-// ── 1. The ring ──────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── 1. The ring & direct Shadow DOM Popover ───────────────────────────────────────────────────────────────────────────
 test('a recorded progress ring stops click-like events so the session row never switches or renames', async () => {
   const t = setup();
   t.emit('summary', { items: { s1: item('unfinished', 25) } });
@@ -101,8 +123,9 @@ test('a recorded progress ring stops click-like events so the session row never 
   assert.deepEqual(root.find(node => node.type === 'svg'), before);
 });
 
-test('an unrecorded session shows an empty ring when selected or hovered and keeps the card open after pointer exit', async () => {
-  const t = setup();
+test('an unrecorded session shows an empty ring when selected or hovered and keeps the direct Shadow DOM card open after pointer exit', async () => {
+  const cardBody = { key: '["local","local:s2"]', session: { capabilities: { analyze: true } }, analysisState: { revision: 0, timeline: [] }, snapshot: { revision: 1, records: {} } };
+  const t = setup({ hostCall: method => (method === 'getCard' ? { status: 200, body: cardBody } : { status: 200, body: { items: {} } }) });
   await settle();
   const Mark = t.component('sidebar.session.row.leading');
   const render = props => t.h(Mark, { sessionId: 's2', title: '会话二', ...props });
@@ -121,13 +144,18 @@ test('an unrecorded session shows an empty ring when selected or hovered and kee
   root.update(render({}));
   assert.ok(ring());
   assert.ok(root.find(byProp('data-progress-panel', 's2')));
-  const page = t.pages.at(-1);
-  page.onMessage({ kind: 'ready' });
-  assert.equal(page.posted.at(-1).sessionId, 's2');
-  root.find(node => node.type === 'Popover').props.onOpenChange(false);
+  assert.equal(t.pages.length, 0, 'the Popover mounts directly in Shadow DOM without creating an EmbeddedPage');
+  assert.equal(t.cards.length, 1);
+  assert.equal(t.cards[0].options.title, '会话二');
+  await settle();
+  assert.equal(t.cards[0].events.at(-1).snapshot.revision, 1, 'hydrated asynchronously after instant first paint');
+
+  t.cards[0].options.onClose();
+  assert.equal(root.find(byProp('data-progress-panel')), null);
+  assert.equal(t.cards[0].destroyed, true, 'closing the Popover destroys the card instance');
   assert.equal(ring(), null);
 
-  t.emit('summary', { items: { s2: item('unfinished', 25) } });
+  t.emit('summary', { items: { s2: item('unfinished', 25, { sessionId: 's2' }) } });
   assert.match(ring().props['aria-label'], /进度 25%/);
   t.emit('summary', { items: { s2: null } });
   assert.equal(ring(), null);
@@ -157,14 +185,27 @@ test('the ring reacts like the original button: a faint backdrop on hover and wh
   assert.equal(ring().props.style.outline, 'none', 'a mouse click does not draw the focus ring');
 });
 
-test('clicking the ring opens a Popover that is only the card: no padding, border or background of its own, the card width, the original lift', async () => {
-  const t = setup();
+test('clicking the ring mounts the shared card directly in Shadow DOM with zero EmbeddedPage, prefetches on hover, and handles corner buttons cleanly', async () => {
+  const prefetchedBody = {
+    key: '["local","local:s1"]',
+    session: { capabilities: { analyze: true } },
+    analysisState: { revision: 4, timeline: [] },
+    snapshot: { revision: 9, records: { '["local","local:s1"]': { state: 'unfinished', progress: 25, note: 'cached note', revision: 9 } } },
+  };
+  const t = setup({ hostCall: method => (method === 'getCard' ? { status: 200, body: prefetchedBody } : { status: 200, body: { items: {} } }) });
+  await settle();
   t.emit('summary', { items: { s1: item('unfinished', 25) } });
   const root = t.mount(t.h(t.component('sidebar.session.row.leading'), { sessionId: 's1', title: 'OROS项目代码与功能解析' }));
   assert.equal(root.find(byProp('data-progress-panel')), null, 'closed: no panel');
-  assert.equal(t.pages.length, 0, 'and no embedded page is loaded for a ring nobody clicked');
+  assert.equal(t.pages.length, 0);
+  assert.equal(t.cards.length, 0);
 
-  root.find(node => node.type === 'Popover').props.onOpenChange(true); // what Radix's trigger does on click
+  // Hover prefetches getCard so the very first frame of opening already carries full tasks/notes.
+  root.find(byProp('data-progress-mark', 's1')).props.onMouseEnter();
+  await settle();
+  assert.equal(t.hostCalls.filter(c => c.method === 'getCard').length, 1);
+
+  root.find(node => node.type === 'Popover').props.onOpenChange(true);
   const panel = root.find(byProp('data-progress-panel', 's1'));
   assert.ok(panel, 'open: the panel is in the tree');
   for (const handler of ['onClick', 'onMouseDown', 'onPointerDown', 'onDoubleClick', 'onKeyDown']) {
@@ -176,49 +217,50 @@ test('clicking the ring opens a Popover that is only the card: no padding, borde
   const style = panel.props.style;
   assert.deepEqual([style.width, style.padding, style.border, style.background, style.borderRadius], [340, 0, 0, 'transparent', 20], 'the popover adds no container around the card');
   assert.match(style.boxShadow, /0 16px 54px/, 'dark: the original panel shadow');
-  assert.equal(root.find(byProp('data-progress-card', 's1')).props.style.width, 340, 'the frame is exactly the card width (no strip beside it)');
-  assert.equal(findAll(root.tree(), node => node.type === 'Button').length, 0, 'no footer button: 在侧栏打开 and × are the card\'s own corner buttons');
-  assert.equal(t.pages.length, 1, 'the compact card is an embedded page');
-  assert.match(t.pages[0].html, /function installCodexSessionStatus/, 'it carries the shared card renderer');
-  assert.match(t.pages[0].html, /createPresentation/, 'and the shared presentation rules');
+  const cardWrapper = root.find(byProp('data-progress-card', 's1'));
+  assert.equal(cardWrapper.props.style.width, 340, 'the frame is exactly the card width (no strip beside it)');
+  assert.equal('height' in cardWrapper.props.style, false, 'no hardcoded 240px height jump: container sizes naturally to the Shadow DOM card');
+  assert.equal(findAll(root.tree(), node => node.type === 'Button').length, 0, 'no footer button');
+  assert.equal(t.pages.length, 0, 'no EmbeddedPage iframe is created for the Popover');
+  assert.equal(t.cards.length, 1);
 
-  const page = t.pages[0];
-  page.onMessage({ kind: 'ready' });
-  const init = page.posted.at(-1);
-  assert.deepEqual([init.kind, init.sessionId, init.title, init.closable, init.openPane], ['init', 's1', 'OROS项目代码与功能解析', true, true], 'the row title is the card title; the card shows × and 在侧栏打开');
-  assert.ok(init.maxHeight >= 120, 'the popover passes its height limit (the window minus a margin, like the original panel)');
-  page.onMessage({ kind: 'size', height: 99999 });
-  assert.equal(root.find(byProp('data-progress-card', 's1')).props.style.height, init.maxHeight + 'px', 'and the frame never grows past it; the card body scrolls instead');
+  const opts = t.cards[0].options;
+  assert.deepEqual([opts.title, opts.independent, opts.streamConnected], ['OROS项目代码与功能解析', true, true]);
+  assert.equal(opts.snapshot.revision, 9, 'first synchronous render already uses the prefetched snapshot');
+  assert.ok(opts.maxHeight >= 120, 'the popover passes its height limit (the window minus a margin, like the original panel)');
+  assert.equal(typeof opts.onClose, 'function');
+  assert.equal(typeof opts.openPane, 'function');
 
-  page.onMessage({ kind: 'call', id: 9, op: 'openPane', args: {} });
-  assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }], 'contract H3: ctx.workbench.open(key, { sessionId }) with the key of the registered card');
-  assert.equal(t.descriptor('sidebar.right.pane.tab').key, 'progress', 'the key opened is the key registered');
-  assert.deepEqual(page.posted.find(m => m.kind === 'result' && m.id === 9).response, { status: 200, body: { ok: true } });
-  assert.equal(root.find(byProp('data-progress-panel')), null, 'the panel closes after the card is opened in the sidebar');
+  await opts.openPane({ key: opts.key });
+  assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }], 'contract H3: ctx.workbench.open(key, { sessionId })');
+  assert.equal(t.descriptor('sidebar.right.pane.tab').key, 'progress');
+  assert.equal(root.find(byProp('data-progress-panel')), null, 'the panel closes after opening in the sidebar');
 
   root.find(node => node.type === 'Popover').props.onOpenChange(true);
-  t.pages.at(-1).onMessage({ kind: 'close' });
+  t.cards.at(-1).options.onClose();
   assert.equal(root.find(byProp('data-progress-panel')), null, 'the card\'s × closes the popover');
 });
 
-test('light mode uses the original light shadow; when the workbench cannot open (no sidebar on a phone) the card is told why and the panel stays; a host without ctx.workbench offers no 在侧栏打开', async () => {
-  const phone = setup();
+test('without hover prefetch, opening renders immediately from store summary then upgrades seamlessly; workbench failure keeps popover open; host without workbench omits openPane', async () => {
+  const phone = setup({ hostCall: method => (method === 'getCard' ? { status: 200, body: { key: 'k', session: {}, analysisState: { revision: 0, timeline: [] }, snapshot: { revision: 3, records: {} } } } : { status: 200, body: { items: {} } }) });
   phone.ctx.workbench.open = (key, options) => { phone.opened.push({ key, options }); return false; };
-  phone.emit('summary', { items: { s1: item('unfinished', 25) } });
+  phone.emit('summary', { items: { s1: item('unfinished', 40) } });
   const root = phone.mount(phone.h(phone.component('sidebar.session.row.leading'), { sessionId: 's1' }));
   root.find(node => node.type === 'Popover').props.onOpenChange(true);
-  const page = phone.pages[0];
-  page.onMessage({ kind: 'call', id: 4, op: 'openPane', args: {} });
-  assert.deepEqual(page.posted.find(m => m.kind === 'result' && m.id === 4).response, { status: 409, body: { error: '当前设备没有右侧栏' } });
-  assert.ok(root.find(byProp('data-progress-panel')), 'still open');
+  const firstFrame = phone.cards[0].options;
+  assert.equal(firstFrame.snapshot.revision, -1, 'instant fallback uses revision -1 so real payload always supersedes it');
+  assert.equal(firstFrame.snapshot.records['["local","local:s1"]'].progress, 40, 'first frame shows known progress right away');
+  await settle();
+  assert.equal(phone.cards[0].events.at(-1).snapshot.revision, 3);
+  await assert.rejects(phone.cards[0].options.openPane({ key: 'k' }), /当前设备没有右侧栏/);
+  assert.ok(root.find(byProp('data-progress-panel')), 'still open when no workbench exists');
 
   const old = setup({ withWorkbench: false });
   old.emit('summary', { items: { s1: item('unfinished', 25) } });
   const oldRoot = old.mount(old.h(old.component('sidebar.session.row.leading'), { sessionId: 's1' }));
   oldRoot.find(node => node.type === 'Popover').props.onOpenChange(true);
-  old.pages[0].onMessage({ kind: 'ready' });
-  assert.equal(old.pages[0].posted.at(-1).openPane, false);
-  assert.equal(old.pages[0].posted.at(-1).title, '会话进度', 'a row without a title falls back to the label');
+  assert.equal(old.cards[0].options.openPane, undefined);
+  assert.equal(old.cards[0].options.title, '会话进度', 'a row without a title falls back to the label');
 });
 
 test('a host without Popover still gets a ring that stops events and opens the workbench card', async () => {
@@ -234,7 +276,7 @@ test('a host without Popover still gets a ring that stops events and opens the w
 });
 
 // ── 2. The /things card ─────────────────────────────────────────────────────────────────────────────────────────────
-test('the /things command view is registered under the key "things" and is the bare card: no wrapper border, the session title, 在侧栏打开 in its corner and no ×', async () => {
+test('the /things command view mounts directly in Shadow DOM without EmbeddedPage, has session title, openPane, no ×, and full height', async () => {
   const t = setup();
   const descriptor = t.descriptor('conversation.chat.commandview');
   assert.equal(descriptor.key, 'things', 'contract H4: the slot is keyed by the command name');
@@ -243,13 +285,14 @@ test('the /things command view is registered under the key "things" and is the b
   const wrapper = root.find(byProp('data-things-command', 'n1'));
   assert.ok(wrapper);
   for (const key of ['border', 'background', 'borderRadius', 'maxWidth']) assert.equal(key in wrapper.props.style, false, `no ${key} around the card`);
-  assert.ok(root.find(byProp('data-progress-card', 's1')), 'the compact card is inside');
+  assert.ok(root.find(byProp('data-progress-card', 's1')));
   assert.equal(findAll(root.tree(), node => node.type === 'Button').length, 0, 'no footer button');
-  assert.equal(t.pages.length, 1);
-  t.pages[0].onMessage({ kind: 'ready' });
-  const init = t.pages[0].posted.at(-1);
-  assert.deepEqual([init.title, init.closable, init.openPane, init.maxHeight], ['会话一', false, true, 0], 'title of the open session; in the conversation the card has no × and no height limit');
-  t.pages[0].onMessage({ kind: 'call', id: 2, op: 'openPane', args: {} });
+  assert.equal(t.pages.length, 0, 'no EmbeddedPage iframe for /things');
+  assert.equal(t.cards.length, 1);
+
+  const opts = t.cards[0].options;
+  assert.deepEqual([opts.title, opts.onClose, typeof opts.openPane, opts.maxHeight], ['会话一', undefined, 'function', 0], 'title of the open session; in the conversation no × and no height limit');
+  await opts.openPane({ key: opts.key });
   assert.deepEqual(t.opened, [{ key: 'progress', options: { sessionId: 's1' } }]);
   assert.ok(root.find(byProp('data-progress-card', 's1')), 'the card stays in the conversation after opening the sidebar');
 
@@ -259,42 +302,44 @@ test('the /things command view is registered under the key "things" and is the b
   assert.equal(noSession.find(byProp('data-progress-card')), null);
 });
 
-test('the card page asks the host half through getCard / rpc, answers its messages, and is refreshed by pushes for its own session only', async () => {
-  const replies = { getCard: { status: 200, body: { key: 'k', session: {}, analysisState: {}, snapshot: { revision: 3 } } }, rpc: { status: 200, body: { requestId: 'q1', ok: true } } };
-  const t = setup({ hostCall: method => replies[method] || { status: 200, body: { items: {} } } });
+test('the direct card answers rpc messages, avoids host round trips for bookkeeping/updates, and refreshes only on its own session push', async () => {
+  const cardPayload = { key: 'k', session: {}, analysisState: { revision: 1, timeline: [] }, snapshot: { revision: 3, records: {} } };
+  const rpcReply = { requestId: 'q1', ok: true, key: 'k', session: {}, analysisState: { revision: 2 }, snapshot: { revision: 4, records: {} } };
+  const t = setup({ hostCall: method => (method === 'getCard' ? { status: 200, body: cardPayload } : method === 'rpc' ? { status: 200, body: rpcReply } : { status: 200, body: { items: {} } }) });
   const View = t.component('conversation.chat.commandview');
   const root = t.mount(t.h(View, { sessionId: 's1', node: { id: 'n', status: 'done' } }));
-  const page = t.pages[0];
-  assert.equal(page.title, '会话一', 'the open session\'s title, as the original card shows it');
-
-  page.onMessage({ kind: 'ready' });
-  assert.equal(page.posted.at(-1).kind, 'init');
-  assert.equal(page.posted.at(-1).sessionId, 's1');
-  assert.ok('theme' in page.posted.at(-1));
-
-  page.onMessage({ kind: 'call', id: 1, op: 'card', args: { sessionId: 's1' } });
-  page.onMessage({ kind: 'call', id: 2, op: 'rpc', args: { message: { type: 'analyze', requestId: 'q1', key: 'k' } } });
-  page.onMessage({ kind: 'call', id: 3, op: 'bogus', args: {} });
   await settle();
-  assert.deepEqual(t.hostCalls.filter(call => call.method !== 'watch').map(call => [call.method, call.args]), [['getCard', { sessionId: 's1' }], ['rpc', { message: { type: 'analyze', requestId: 'q1', key: 'k' } }]]);
-  assert.deepEqual(page.posted.filter(m => m.kind === 'result').map(m => [m.id, m.response.status]).sort((a, b) => a[0] - b[0]), [[1, 200], [2, 200], [3, 404]]);
+  const card = t.cards[0];
 
-  page.onMessage({ kind: 'size', height: 1800 });
-  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"1800px"/, 'in the conversation the card shows in full (it was cut at 560px)');
-  page.onMessage({ kind: 'size', height: 99999 });
-  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"4000px"/, 'only a sanity bound');
-  page.onMessage({ kind: 'size', height: 310 });
-  assert.match(JSON.stringify(root.find(byProp('data-progress-card')).props.style), /"height":"310px"/);
+  card.options.send(JSON.stringify({ type: 'analyze', requestId: 'q1', key: 'k' }));
+  await settle();
+  assert.deepEqual(t.hostCalls.filter(call => call.method === 'rpc').map(call => call.args), [{ message: { type: 'analyze', requestId: 'q1', key: 'k' } }]);
+  assert.deepEqual(card.replies.at(-1), rpcReply);
 
-  const before = page.posted.length;
+  const callsBefore = t.hostCalls.length;
+  card.options.send(JSON.stringify({ type: 'panel-event', requestId: 'p1', action: 'open' }));
+  card.options.send(JSON.stringify({ type: 'cancel-request', requestId: 'p2' }));
+  card.options.send('not json');
+  await settle();
+  assert.equal(t.hostCalls.length, callsBefore, 'bookkeeping messages need no host IPC');
+  assert.deepEqual(card.replies.slice(-2).map(r => r.requestId), ['p1', 'p2']);
+
+  card.options.send(JSON.stringify({ type: 'app-update-info', requestId: 'p3', force: true }));
+  await settle();
+  assert.deepEqual(t.hostCalls.at(-1), { method: 'rpc', args: { message: { type: 'app-update-info', requestId: 'p3', force: true } } }, 'update checks forward to host rpc');
+
+  const eventsBefore = card.events.length;
   t.emit('session', { sessionId: 'someone-else', session: {} });
   await settle();
-  assert.equal(page.posted.length, before, 'another session\'s change is not for this card');
+  assert.equal(card.events.length, eventsBefore, 'another session\'s change is not for this card');
+
   t.emit('session', { sessionId: 's1', session: {} });
   await settle();
-  assert.equal(page.posted.at(-1).kind, 'card', 'this session\'s change pushes the card a fresh view (a run started, finished or failed)');
-  assert.equal(page.posted.at(-1).payload.snapshot.revision, 3);
+  assert.equal(card.events.length, eventsBefore + 1, 'this session\'s change pushes a fresh view');
+  assert.equal(card.events.at(-1).snapshot.revision, 3);
+
   root.unmount();
+  assert.equal(card.destroyed, true);
 });
 
 // ── 3. "更新进度" no longer goes through the composer ──────────────────────────────────────────────────────────────────
@@ -441,24 +486,22 @@ test('theme: ring colours follow the accent and the muted text colour, and re-dr
   } finally { page.restore(); }
 });
 
-test('theme: the compact card page gets the current theme when it starts and every change after, and applies it as variables inside the page', async () => {
+test('theme: the direct compact card receives current theme/accent and updates via setTheme, while the workbench EmbeddedPage keeps receiving theme messages', async () => {
   const page = fakeThemePage();
   try {
     const t = setup();
     const View = t.component('conversation.chat.commandview');
     t.mount(t.h(View, { sessionId: 's1', node: { id: 'n', status: 'done' } }));
-    const card = t.pages[0];
-    card.onMessage({ kind: 'ready' });
-    assert.deepEqual([card.posted.at(-1).theme.mode, card.posted.at(-1).theme.primary], ['light', 'rgb(0, 120, 255)']);
+    const card = t.cards[0];
+    assert.equal(card.options.theme, 'light');
+    assert.equal(card.options.getAccent(), 'rgb(0, 120, 255)');
     page.change({ dark: true, vars: { '--primary': 'rgb(255, 160, 0)', '--background': 'rgb(20, 20, 20)' } });
-    const pushed = card.posted.at(-1);
-    assert.equal(pushed.kind, 'theme');
-    assert.deepEqual([pushed.theme.mode, pushed.theme.primary, pushed.theme.bg], ['dark', 'rgb(255, 160, 0)', 'rgb(20, 20, 20)']);
-    assert.match(card.html, /data-color-mode="light"/, 'the page starts in the mode the host was in');
+    assert.equal(card.themes.at(-1), 'dark');
+    assert.equal(card.options.getAccent(), 'rgb(255, 160, 0)');
 
-    // and the sidebar card keeps following as before
+    // and the sidebar workbench card keeps following via EmbeddedPage messages
     const sidebar = t.mount(t.h(t.component('sidebar.right.pane.tab'), {}));
-    const side = t.pages.find(item => item !== card);
+    const side = t.pages[0];
     side.onMessage({ kind: 'ready' });
     page.change({ dark: false, vars: { '--primary': 'rgb(1, 2, 3)' } });
     assert.equal(side.posted.at(-1).theme.primary, 'rgb(1, 2, 3)');
@@ -466,192 +509,132 @@ test('theme: the compact card page gets the current theme when it starts and eve
   } finally { page.restore(); }
 });
 
-// ── 6. Inside the embedded page ─────────────────────────────────────────────────────────────────────────────────────
-function runCompactBridge(t) {
-  const target = new EventTarget();
-  const posted = [];
-  const style = new Map();
-  const attrs = new Map();
-  const created = [];
-  const container = { id: 'at-card', textContent: '', children: [], appendChild(node) { this.children.push(node); }, getBoundingClientRect: () => ({ height: container.height }), height: 0 };
-  const intervals = [];
-  const window = Object.assign(target, {
-    oktamindHost: { post: message => posted.push(JSON.parse(JSON.stringify(message))) },
-    installCodexSessionStatus: (version, restored, options) => {
-      const api = { options, replies: [], events: [], themes: [], destroyed: false,
-        reply: message => api.replies.push(message), receiveCardEvent: value => api.events.push(value), setTheme: mode => api.themes.push(mode), destroy: () => { api.destroyed = true; } };
-      created.push(api);
-      return api;
+// ── 6. Real inlined installCodexSessionStatus inside Shadow DOM & cardCache ────────────────────────────────────────
+test('cardCache deduplicates in-flight getCard calls and invalidates cleanly', async () => {
+  const t = setup();
+  let resolves = [];
+  const cache = t.exports._internals.createCardCache({
+    host: {
+      call: () => new Promise(resolve => { resolves.push(resolve); }),
     },
   });
-  window.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(target);
-  window.addEventListener = EventTarget.prototype.addEventListener.bind(target);
-  const document = {
-    readyState: 'complete', addEventListener() {},
-    getElementById: id => (id === 'at-card' ? container : null),
-    createElement: () => ({ style: {}, textContent: '' }),
-    documentElement: { style: { setProperty: (name, value) => style.set(name, value) }, setAttribute: (name, value) => attrs.set(name, value) },
-  };
-  const sandbox = { window, document, Promise, JSON, Error, setTimeout, clearTimeout, setInterval: fn => intervals.push(fn), Event };
-  vm.runInNewContext(`(${t.exports._internals.compactBridge.toString()})()`, sandbox);
-  return { window, posted, style, attrs, created, container, intervals, send: detail => window.dispatchEvent(Object.assign(new Event('oktamind-host-message'), { detail })) };
-}
-const theme = { mode: 'dark', bg: 'rgb(20, 20, 20)', fg: 'rgb(230, 230, 230)', mutedFg: 'rgb(150, 150, 150)', primary: 'rgb(255, 160, 0)', onPrimary: 'rgb(0, 0, 0)' };
+  const p1 = cache.fetch('s1');
+  const p2 = cache.fetch('s1');
+  assert.equal(resolves.length, 1, 'concurrent fetches share one host call');
+  const payload = { key: 'k', session: {}, analysisState: { revision: 1 }, snapshot: { revision: 1, records: {} } };
+  resolves[0]({ status: 200, body: payload });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.payload, payload);
+  assert.equal(cache.get('s1'), payload);
 
-test('page: says ready, loads the card for the session, mounts the shared renderer as an independent card with the host theme, and reports its height', async () => {
-  const t = setup();
-  const page = runCompactBridge(t);
-  assert.deepEqual(page.posted[0], { kind: 'ready' });
-  page.send({ kind: 'init', sessionId: 's1', title: '会话一', theme });
-  assert.equal(page.attrs.get('data-color-mode'), 'dark');
-  assert.equal(page.style.get('--primary'), 'rgb(255, 160, 0)');
-  assert.equal(page.window.__agentThingsHostAccent, 'rgb(255, 160, 0)', 'the shared card reads its accent from here');
-  assert.equal(page.style.get('--agent-things-accent'), 'rgb(255, 160, 0)');
-  const call = page.posted.find(message => message.kind === 'call');
-  assert.deepEqual([call.op, call.args], ['card', { sessionId: 's1' }]);
-  page.container.height = 301.2;
-  page.send({ kind: 'result', id: call.id, response: { status: 200, body: { key: '["local","local:s1"]', session: { capabilities: { analyze: true } }, analysisState: { timeline: [] }, snapshot: { revision: 4, records: {} } } } });
-  await settle();
-  assert.equal(page.created.length, 1);
-  const options = page.created[0].options;
-  assert.equal(options.key, '["local","local:s1"]');
-  assert.equal(options.independent, true);
-  assert.equal(options.streamConnected, true, 'pushes, not polling');
-  assert.deepEqual([options.theme, options.lang, options.title], ['dark', 'zh', '会话一']);
-  assert.equal(options.container, page.container);
-  assert.equal(options.snapshot.revision, 4);
-
-  assert.equal(page.posted.filter(message => message.kind === 'size').length, 1, 'the height is reported right after mounting');
-  assert.equal(page.posted.find(message => message.kind === 'size').height, 302);
-  page.container.height = 250;
-  page.intervals.forEach(fn => fn());
-  assert.equal(page.posted.filter(message => message.kind === 'size').at(-1).height, 250, 'and again when it changes');
+  const r3 = await cache.fetch('s1');
+  assert.equal(resolves.length, 1, 'TTL hit skips host call');
+  assert.equal(r3.payload, payload);
+  cache.invalidate('s1');
+  assert.equal(cache.get('s1'), null);
 });
 
-test('page: the corner buttons are passed to the shared card only when the host offers them; × posts close, 在侧栏打开 asks the host and fails with its reason', async () => {
-  const t = setup();
-  const mountWith = async (init) => {
-    const page = runCompactBridge(t);
-    page.send({ kind: 'init', sessionId: 's1', title: '会话一', theme, ...init });
-    const call = page.posted.find(message => message.kind === 'call');
-    page.send({ kind: 'result', id: call.id, response: { status: 200, body: { key: 'k', session: {}, snapshot: { revision: 1, records: {} } } } });
+test('real inlined renderer mounts into Shadow DOM without polluting host globals and enforces popover maxHeight', async () => {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    getComputedStyle: globalThis.getComputedStyle,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    matchMedia: globalThis.matchMedia,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    innerHeight: globalThis.innerHeight,
+  };
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const styles = new Map();
+    const listeners = new Map();
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      nodeType: 1,
+      children: [],
+      style: {
+        cssText: '',
+        setProperty(k, v) { styles.set(k, v); },
+        getPropertyValue(k) { return styles.get(k) || ''; },
+      },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...items) { this.children.push(...items); },
+      appendChild(item) { this.children.push(item); return item; },
+      replaceChildren(...items) { this.children = [...items]; },
+      remove() {},
+      focus() {},
+      scrollIntoView() {},
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      removeEventListener(type) { listeners.delete(type); },
+      querySelector() { return null; },
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ width: 100, height: 20, top: 0, bottom: 20, left: 0, right: 100 }),
+      attachShadow() {
+        const shadow = makeEl('#shadow-root');
+        shadow.activeElement = null;
+        node.shadowRoot = shadow;
+        return shadow;
+      },
+    };
+    let text = '';
+    Object.defineProperty(node, 'textContent', {
+      get() { return text; },
+      set(val) { text = String(val ?? ''); if (!text) node.children = []; },
+    });
+    return node;
+  };
+  const rootEl = makeEl('html');
+  const fakeWin = { innerHeight: 700, addEventListener() {}, removeEventListener() {} };
+  globalThis.window = fakeWin;
+  globalThis.innerHeight = 700;
+  globalThis.document = {
+    documentElement: rootEl,
+    body: makeEl('body'),
+    head: makeEl('head'),
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll: () => [],
+  };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: name => (name === '--primary' ? 'rgb(0, 120, 255)' : '') });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+
+  try {
+    const t = setup({
+      useRealCard: true,
+      hostWindow: fakeWin,
+      hostCall: method => (method === 'getCard'
+        ? { status: 200, body: { key: '["local","local:s1"]', session: { capabilities: { analyze: true } }, analysisState: { revision: 1, timeline: [] }, snapshot: { revision: 2, records: { '["local","local:s1"]': { state: 'unfinished', progress: 55, note: '实测备注', revision: 2 } } } } }
+        : { status: 200, body: { items: {} } }),
+    });
     await settle();
-    return page;
-  };
-  const bare = await mountWith({});
-  assert.equal(bare.created[0].options.onClose, undefined, 'no ×');
-  assert.equal(bare.created[0].options.openPane, undefined, 'no 在侧栏打开');
-
-  const popover = await mountWith({ closable: true, openPane: true });
-  const options = popover.created[0].options;
-  options.onClose();
-  assert.deepEqual(popover.posted.at(-1), { kind: 'close' });
-  const opening = options.openPane({ key: 'k' });
-  const ask = popover.posted.at(-1);
-  assert.deepEqual([ask.kind, ask.op], ['call', 'openPane']);
-  popover.send({ kind: 'result', id: ask.id, response: { status: 200, body: { ok: true } } });
-  await opening;
-  const refused = options.openPane({ key: 'k' });
-  popover.send({ kind: 'result', id: popover.posted.at(-1).id, response: { status: 409, body: { error: '当前设备没有右侧栏' } } });
-  await assert.rejects(refused, /当前设备没有右侧栏/, 'the shared card shows the reason under its buttons');
-});
-
-test('page: inside the popover the shared card gets the original scrolling back (max height on the shell, scrolling body); in the conversation it does not', async () => {
-  const t = setup();
-  const mountWith = async (init) => {
-    const page = runCompactBridge(t);
-    const styles = [];
-    const shadow = { getElementById: id => styles.find(item => item.id === id) || null, appendChild: node => { styles.push(Object.assign(node, { remove() { styles.splice(styles.indexOf(node), 1); } })); } };
-    page.container.querySelector = selector => (selector === '[data-codex-session-status-panel]' ? { shadowRoot: shadow } : null);
-    page.send({ kind: 'init', sessionId: 's1', title: '会话一', theme, ...init });
-    const call = page.posted.find(message => message.kind === 'call');
-    page.send({ kind: 'result', id: call.id, response: { status: 200, body: { key: 'k', session: {}, snapshot: { revision: 1, records: {} } } } });
+    t.emit('summary', { items: { s1: item('unfinished', 55) } });
+    const root = t.mount(t.h(t.component('sidebar.session.row.leading'), { sessionId: 's1', title: '真实卡片' }));
+    root.find(node => node.type === 'Popover').props.onOpenChange(true);
+    const cardDiv = root.find(byProp('data-progress-card', 's1'));
+    const cardContainer = cardDiv.props.ref.current;
+    assert.ok(cardContainer.children.length > 0, 'Shadow DOM host mounted synchronously on open');
+    const panelHost = cardContainer.children[0];
+    assert.equal(panelHost.getAttribute('data-codex-session-status-panel'), '');
+    const styleTexts = panelHost.shadowRoot.children.filter(c => c.tagName === 'STYLE').map(c => c.textContent).join('\n');
+    assert.match(styleTexts, /\.shell\{max-height:668px\}\.panel-body\{overflow:auto\}/, 'popover enforces maxHeight scrolling inside Shadow DOM');
+    assert.equal(fakeWin.__agentThingsPresentation, undefined, 'no global presentation leak');
+    assert.equal(fakeWin.__codexSessionStatus, undefined, 'no global singleton leak');
     await settle();
-    return styles;
-  };
-  const popover = await mountWith({ maxHeight: 612.7 });
-  assert.equal(popover.length, 1);
-  assert.equal(popover[0].textContent, '.shell{max-height:612px}.panel-body{overflow:auto}');
-  assert.deepEqual(await mountWith({}), [], 'the conversation card keeps the embedded full height');
-});
-
-test('page: the card\'s messages become host calls and the replies go back into the card; bookkeeping messages need no round trip', async () => {
-  const t = setup();
-  const page = runCompactBridge(t);
-  page.send({ kind: 'init', sessionId: 's1', title: '', theme });
-  const load = page.posted.find(message => message.kind === 'call');
-  page.send({ kind: 'result', id: load.id, response: { status: 200, body: { key: 'k', session: {}, analysisState: {}, snapshot: { revision: 1 } } } });
-  await settle();
-  const api = page.created[0];
-
-  api.options.send(JSON.stringify({ type: 'analyze', requestId: 'r1', key: 'k' }));
-  await settle();
-  const rpc = page.posted.filter(message => message.kind === 'call' && message.op === 'rpc').at(-1);
-  assert.deepEqual(rpc.args.message, { type: 'analyze', requestId: 'r1', key: 'k' });
-  page.send({ kind: 'result', id: rpc.id, response: { status: 200, body: { requestId: 'r1', session: { analysis: { status: 'pending' } } } } });
-  await settle();
-  assert.deepEqual(api.replies.at(-1), { requestId: 'r1', session: { analysis: { status: 'pending' } } });
-
-  const callsBefore = page.posted.filter(message => message.kind === 'call').length;
-  api.options.send(JSON.stringify({ type: 'panel-event', requestId: 'p1', action: 'open' }));
-  api.options.send(JSON.stringify({ type: 'cancel-request', requestId: 'p2' }));
-  api.options.send('not json');
-  await settle();
-  assert.equal(page.posted.filter(message => message.kind === 'call').length, callsBefore, 'no host call for bookkeeping');
-  assert.deepEqual(api.replies.slice(-2).map(reply => reply.requestId), ['p1', 'p2']);
-
-  api.options.send(JSON.stringify({ type: 'clear', requestId: 'r2', key: 'k', expectedRevision: 2 }));
-  await settle();
-  const failing = page.posted.filter(message => message.kind === 'call' && message.op === 'rpc').at(-1);
-  page.send({ kind: 'result', id: failing.id, response: { status: 200, body: { requestId: 'r2', error: '此会话已在其他窗口更新', errorInfo: { code: 'REVISION_CONFLICT' } } } });
-  await settle();
-  assert.equal(api.replies.at(-1).errorInfo.code, 'REVISION_CONFLICT', 'a conflict reaches the card as the card expects it');
-});
-
-test('page: pushes refresh the card, a theme message restyles it, a new session replaces it, and failures are shown instead of an empty frame', async () => {
-  const t = setup();
-  const page = runCompactBridge(t);
-  page.send({ kind: 'init', sessionId: 's1', title: '', theme });
-  page.send({ kind: 'result', id: page.posted.find(message => message.kind === 'call').id, response: { status: 200, body: { key: 'k', session: {}, analysisState: {}, snapshot: { revision: 1 } } } });
-  await settle();
-  const api = page.created[0];
-  page.send({ kind: 'card', payload: { key: 'k', session: { s: 2 }, analysisState: { a: 2 }, snapshot: { revision: 2 } } });
-  assert.deepEqual(JSON.parse(JSON.stringify(api.events.at(-1))), { snapshot: { revision: 2 }, analysisState: { a: 2 }, session: { s: 2 } });
-
-  page.send({ kind: 'theme', theme: { ...theme, mode: 'light', primary: 'rgb(0, 100, 200)' } });
-  assert.equal(page.style.get('--primary'), 'rgb(0, 100, 200)');
-  assert.equal(page.window.__agentThingsHostAccent, 'rgb(0, 100, 200)');
-  assert.deepEqual(api.themes, ['light'], 'the shared card is told the mode so it re-derives its palette');
-
-  page.send({ kind: 'session', sessionId: 's2', title: '' });
-  const second = page.posted.filter(message => message.kind === 'call' && message.op === 'card').at(-1);
-  assert.equal(second.args.sessionId, 's2');
-  page.send({ kind: 'result', id: second.id, response: { status: 200, body: { key: 'k2', session: {}, analysisState: {}, snapshot: { revision: 1 } } } });
-  await settle();
-  assert.equal(api.destroyed, true, 'the previous session\'s card is torn down');
-  assert.equal(page.created.length, 2);
-
-  page.send({ kind: 'session', sessionId: 's3', title: '' });
-  const third = page.posted.filter(message => message.kind === 'call' && message.op === 'card').at(-1);
-  page.send({ kind: 'result', id: third.id, response: { status: 500, body: { error: '账本损坏' } } });
-  await settle();
-  assert.equal(page.container.children.at(-1).textContent, '账本损坏');
-  page.send({ kind: 'session', sessionId: '', title: '' });
-  assert.equal(page.container.children.at(-1).textContent, '请先打开一个会话');
-});
-
-test('page: the composed document defines the shared presentation and the shared renderer before the bridge runs, and nothing can close its own script tag', () => {
-  const t = setup();
-  const html = t.pages.length ? '' : t.exports._internals.composeCompactHtml({ foundation: 'module.exports = { createPresentation: function (lang) { return { lang: lang, evil: "</script>" }; } };', card: 'function installCodexSessionStatus() { return "</SCRIPT><b>"; }' }, { mode: 'light' });
-  assert.match(html, /<html lang="zh-CN" data-color-mode="light" style="color-scheme:light">/);
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
-  assert.equal(scripts.length, 3, 'foundation, card, bridge: no extra script tag was opened by embedded text');
-  const sandbox = { window: {}, document: { readyState: 'complete', addEventListener() {} } };
-  sandbox.window.window = sandbox.window;
-  vm.runInNewContext(scripts[0], sandbox);
-  assert.equal(sandbox.window.__agentThingsPresentation.lang, 'zh');
-  vm.runInNewContext(scripts[1], sandbox);
-  assert.equal(typeof sandbox.installCodexSessionStatus, 'function');
-  assert.ok(scripts[2].includes('oktamindHost'));
-  assert.ok(html.indexOf('<div id="at-card"></div>') < html.indexOf(scripts[2]), 'the card container exists before the bridge looks for it');
+    root.unmount();
+  } finally {
+    Object.assign(globalThis, saved);
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete globalThis[key];
+  }
 });

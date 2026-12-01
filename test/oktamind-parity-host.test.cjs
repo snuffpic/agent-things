@@ -323,7 +323,20 @@ test('the compact card: getCard / rpc answer with the view, the history and the 
       const reply = (await host.call('rpc', { message: { type, requestId: type, key: '' } })).body;
       assert.equal(reply.ok, true, type);
     }
-    assert.equal((await host.call('rpc', { message: { type: 'app-update-info', requestId: 'u' } })).body.updateInfo.unsupported, true);
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: 'agent-things', version: '9.9.9' }) });
+    try {
+      const updateReply = (await host.call('rpc', { message: { type: 'app-update-info', requestId: 'u', force: true } })).body.updateInfo;
+      assert.equal(updateReply.unsupported, false);
+      assert.equal(updateReply.canUpgrade, false);
+      assert.equal(updateReply.available, true);
+      assert.equal(updateReply.latestVersion, '9.9.9');
+      const startReply = (await host.call('rpc', { message: { type: 'app-update-start', requestId: 'u2' } })).body.updateInfo;
+      assert.equal(startReply.canUpgrade, false);
+      assert.equal(startReply.update, null);
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
     assert.equal((await host.call('rpc', { message: { type: 'project-git', requestId: 'g', key } })).body.projectGit.hasRepository, false);
     assert.match((await host.call('rpc', { message: { type: 'locate-source', requestId: 'l', key } })).body.error, /暂不支持/);
     assert.ok((await host.call('rpc', { message: { type: 'bogus', requestId: 'b', key } })).body.error);

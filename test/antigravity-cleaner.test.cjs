@@ -94,3 +94,19 @@ test('transcript-cleaner converts complete steps into clean turns without log po
   assert.equal(turns[0].items[1].type, 'agentMessage');
   assert.equal(turns[0].items[1].text, '优化方案已制定完毕。');
 });
+
+test('transcript-cleaner enforces head+tail caps in convertStepsToTurns for long user and agent messages', () => {
+  const longUser = `<USER_REQUEST>${'U'.repeat(5000)}MID_U${'V'.repeat(5000)}</USER_REQUEST>`;
+  const longAgent = `${'A'.repeat(2500)}MID_A${'Z'.repeat(2500)}`;
+  const turns = convertStepsToTurns([
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: longUser },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: longAgent },
+  ]);
+  assert.equal(turns.length, 1);
+  const uText = turns[0].items[0].content[0].text;
+  const aText = turns[0].items[1].text;
+  assert.ok(uText.length <= 8050 && uText.includes('内容过长已截断'));
+  assert.ok(uText.startsWith('U'.repeat(50)) && uText.endsWith('V'.repeat(50)));
+  assert.ok(aText.length <= 4050 && aText.includes('内容过长已截断'));
+  assert.ok(aText.startsWith('A'.repeat(50)) && aText.endsWith('Z'.repeat(50)));
+});

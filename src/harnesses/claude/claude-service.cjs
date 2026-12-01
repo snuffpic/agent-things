@@ -277,9 +277,22 @@ class ClaudeService {
       this.wakeWatchers(key, { changed: true });
     }
   }
+  localSessionTitles() {
+    const titles = {};
+    try {
+      const sessions = typeof this.localSource?.loadSessions === 'function' ? this.localSource.loadSessions() : [];
+      if (!Array.isArray(sessions)) return titles;
+      for (const s of sessions) {
+        if (typeof s?.sessionId === 'string' && typeof s?.title === 'string' && s.title.trim()) {
+          titles[s.sessionId] = s.title.trim();
+        }
+      }
+    } catch { /* Fallback to DOM extraction when local session index is unavailable. */ }
+    return titles;
+  }
   // 快照附带单会话数据版本：弹窗据此补读任务列表（任务来源等记录之外的变化也算）。未变过的会话取启动时修订号。
   syncSnapshot() {
-    return { ...this.store.snapshot(), lang: this.currentLang(), keyVersionBase: this.watchStartRevision, keyVersions: Object.fromEntries(this.keyChanges) };
+    return { ...this.store.snapshot(), lang: this.currentLang(), keyVersionBase: this.watchStartRevision, keyVersions: Object.fromEntries(this.keyChanges), sessionTitles: this.localSessionTitles() };
   }
   // 某会话自 since 之后是否变过：启动前的变化以启动时修订号计，令重连的客户端补读一次。
   changedSince(key, since) {

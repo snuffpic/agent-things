@@ -73,8 +73,41 @@ test('performAction: save, conflict (409), clear, locate, and the update-info st
     assert.match(pushed.body.error, /无法检测 Git/);
 
     // (analyze is a real run now; test/oktamind-parity-host.test.cjs covers it)
-    const info = await host.call('performAction', { action: 'app-update-info' });
-    assert.equal(info.body.updateInfo.unsupported, true);
+    const savedFetch = globalThis.fetch;
+    let fetchCount = 0;
+    let latestVersion = '1.4.0';
+    globalThis.fetch = async (url) => {
+      fetchCount += 1;
+      assert.equal(url, 'https://registry.npmjs.org/agent-things/latest');
+      return { ok: true, status: 200, json: async () => ({ name: 'agent-things', version: latestVersion }) };
+    };
+    try {
+      const info1 = await host.call('performAction', { action: 'app-update-info' });
+      assert.equal(info1.body.updateInfo.unsupported, false);
+      assert.equal(info1.body.updateInfo.canUpgrade, false);
+      assert.equal(info1.body.updateInfo.available, false);
+      assert.equal(fetchCount, 1);
+
+      // Within the 1-hour cache window, non-forced calls reuse cached version check.
+      const infoCached = await host.call('performAction', { action: 'app-update-info' });
+      assert.equal(fetchCount, 1);
+      assert.equal(infoCached.body.updateInfo.latestVersion, '1.4.0');
+
+      // Forced check hits registry and reports available=true with manual hint, never auto-upgrading.
+      latestVersion = '9.9.9';
+      const infoForced = await host.call('performAction', { action: 'app-update-info', payload: { force: true } });
+      assert.equal(fetchCount, 2);
+      assert.equal(infoForced.body.updateInfo.available, true);
+      assert.equal(infoForced.body.updateInfo.latestVersion, '9.9.9');
+      assert.equal(infoForced.body.updateInfo.canUpgrade, false);
+      assert.match(infoForced.body.updateInfo.manualHint, /npm/);
+
+      const noAuto = await host.call('performAction', { action: 'app-update-start' });
+      assert.equal(noAuto.body.updateInfo.canUpgrade, false);
+      assert.equal(noAuto.body.updateInfo.update, null);
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
     assert.equal((await host.call('performAction', { sessionId: 's1', action: 'nope' })).status, 400);
     assert.equal((await host.call('performAction', { action: 'update' })).status, 400, 'an action needs a session');
 

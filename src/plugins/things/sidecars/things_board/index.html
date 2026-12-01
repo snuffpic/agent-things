@@ -1459,23 +1459,29 @@
       const failed = stage === 'failed';
       const visible = Boolean(info?.available || activeStage || failed || completed);
       const command = info?.command || 'npx agent-things@latest';
+      const canUpgrade = info?.canUpgrade !== false;
+      const unsupported = Boolean(info?.unsupported);
       return {
         visible,
         active: activeStage,
         completed,
         failed,
+        showUpgradeButton: canUpgrade,
         buttonDisabled: activeStage || completed,
         label: activeStage ? (stages[stage] || stages.queued) : failed ? dict.updateFailedLabel : completed
           ? str('upgradedToPattern', { version: update?.currentVersion || '' }) : str('updateAvailablePattern', { version: info?.latestVersion || '' }),
         buttonText: activeStage ? dict.pleaseWait : completed ? dict.completedShort : failed ? dict.retryBtn : dict.upgradeBtn,
         detail: opts.connectionError ? `${dict.reconnectHint}\n${dict.terminalUpgradePrefix}${command}`
-          : failed ? `${update?.error || ''}\n${dict.terminalUpgradePrefix}${command}` : (completed && update?.reconnectMcp ? dict.reconnectMcpHint : ''),
-        versionText: opts.manualCheckStatus === 'failed' ? `${dict.checkUpdateFailedLabel}${opts.checkError ? `: ${opts.checkError}` : ''}`
-          : (opts.manualCheckStatus === 'latest' && info?.currentVersion ? str('alreadyLatestPattern', { version: info.currentVersion }) : (info?.currentVersion ? `v${info.currentVersion}` : '')),
+          : failed ? `${update?.error || ''}\n${dict.terminalUpgradePrefix}${command}`
+            : completed && update?.reconnectMcp ? dict.reconnectMcpHint
+              : (!canUpgrade && info?.available && !activeStage && !failed && !completed ? (info?.manualHint || `${dict.terminalUpgradePrefix}${command}`) : ''),
+        versionText: !unsupported && opts.manualCheckStatus === 'failed' ? `${dict.checkUpdateFailedLabel}${opts.checkError ? `: ${opts.checkError}` : ''}`
+          : (!unsupported && opts.manualCheckStatus === 'latest' && info?.currentVersion ? str('alreadyLatestPattern', { version: info.currentVersion }) : (info?.currentVersion ? `v${info.currentVersion}` : '')),
         showVersionBar: !visible,
+        showCheckButton: !unsupported,
         checking: Boolean(opts.checking),
-        checkDisabled: Boolean(opts.checking),
-        checkFailed: !visible && opts.manualCheckStatus === 'failed',
+        checkDisabled: Boolean(opts.checking) || unsupported,
+        checkFailed: !visible && !unsupported && opts.manualCheckStatus === 'failed',
         checkButtonText: opts.checking ? dict.checkingUpdateShort : dict.checkUpdateBtn,
       };
     };
@@ -2491,6 +2497,7 @@
       }
       if (labelEl) labelEl.textContent = banner.label;
       if (upgradeEl) {
+        upgradeEl.hidden = banner.showUpgradeButton === false;
         upgradeEl.textContent = banner.buttonText;
         upgradeEl.disabled = banner.buttonDisabled;
       }

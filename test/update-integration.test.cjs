@@ -59,6 +59,25 @@ test('Codex MCP read_session_card schema and bridge forward force flag for manua
   const readTool = getCardTools('zh').find(tool => tool.name === 'read_session_card');
   assert.equal(readTool.inputSchema.properties.force.type, 'boolean');
 
+  const { createPresentation } = require('../src/ui-foundation.cjs');
+  const ui = createPresentation('zh');
+  const manualBanner = ui.updateBannerState(
+    { currentVersion: '1.4.0', latestVersion: '1.5.0', available: true, canUpgrade: false, unsupported: false, manualHint: '请在 OKtaMind 插件管理中通过 npm 更新 agent-things' },
+    ui.strings,
+  );
+  assert.equal(manualBanner.visible, true);
+  assert.equal(manualBanner.showUpgradeButton, false);
+  assert.equal(manualBanner.showCheckButton, true);
+  assert.match(manualBanner.detail, /npm 更新 agent-things/);
+  const latestBanner = ui.updateBannerState(
+    { currentVersion: '1.4.0', latestVersion: '1.4.0', available: false, canUpgrade: false, unsupported: false },
+    ui.strings,
+    { manualCheckStatus: 'latest' },
+  );
+  assert.equal(latestBanner.visible, false);
+  assert.equal(latestBanner.showCheckButton, true);
+  assert.match(latestBanner.versionText, /1\.4\.0/);
+
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-card-force-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new ManualStatusStore(path.join(directory, 'state.json'));

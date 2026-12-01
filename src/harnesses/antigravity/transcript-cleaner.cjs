@@ -7,6 +7,9 @@ const fs = require('node:fs');
  * 遵循 Codex 清洗法则：丢弃所有工具原始输出、后台调试日志与中间步骤，仅提取用户请求与智能体面向用户的正式回答。
  */
 
+const MAX_USER_CHARS = 8000;
+const MAX_AGENT_CHARS = 4000;
+
 function safeTruncateText(text, max = 20000) {
   if (typeof text !== 'string' || text.length <= max) return text;
   const half = Math.floor((max - 50) / 2);
@@ -82,7 +85,7 @@ function convertStepsToTurns(steps) {
         items: []
       };
 
-      const userText = cleanUserRequestText(step.content || '');
+      const userText = safeTruncateText(cleanUserRequestText(step.content || ''), MAX_USER_CHARS);
       currentTurn.items.push({
         id: `u_${step.step_index ?? i}`,
         type: 'userMessage',
@@ -103,7 +106,7 @@ function convertStepsToTurns(steps) {
       if (step.created_at) {
         currentTurn.completedAt = timestampInSeconds(step.created_at);
       }
-      const agentText = (step.content || '').trim();
+      const agentText = safeTruncateText((step.content || '').trim(), MAX_AGENT_CHARS);
       currentTurn.items.push({
         id: `a_${step.step_index ?? i}`,
         type: 'agentMessage',

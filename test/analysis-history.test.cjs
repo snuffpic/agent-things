@@ -184,3 +184,20 @@ test('Claude leading machine envelopes are stripped while quoted examples remain
   ]);
   assert.doesNotMatch(JSON.stringify(history.events), /ignore this|claude-haiku|task-notification|sub-session update|internal note/);
 });
+
+test('cleanMessage collapses Markdown tables exceeding 6 rows idempotently', () => {
+  const { cleanMessage } = require('../src/analysis-history.cjs');
+  const table = [
+    '结果汇总：',
+    '| 模块 | 状态 | 说明 |',
+    '| :--- | :--- | :--- |',
+    ...Array.from({ length: 10 }, (_, idx) => `| mod-${idx} | ok | detail-${idx} |`),
+    '后续待办。',
+  ].join('\n');
+  const once = cleanMessage(table);
+  assert.match(once, /\| \.\.\. \[表格共 10 行数据已折叠\] \.\.\. \|/);
+  assert.match(once, /\| mod-0 \| ok \| detail-0 \|/);
+  assert.match(once, /\| mod-9 \| ok \| detail-9 \|/);
+  assert.doesNotMatch(once, /detail-5/);
+  assert.equal(cleanMessage(once), once, 'table dehydration must be idempotent');
+});

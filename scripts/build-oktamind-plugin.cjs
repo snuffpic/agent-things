@@ -69,6 +69,8 @@ function sidebarHtml() {
 
 function clientBundle(version) {
   const body = fs.readFileSync(CLIENT_SOURCE, 'utf8');
+  const foundationModule = `(function () {\n      var module = { exports: {} };\n      var exports = module.exports;\n${fs.readFileSync(FOUNDATION_SOURCE, 'utf8').trimEnd()}\n      return module.exports;\n    })()`;
+  const cardFactory = `(function () {\n${fs.readFileSync(CARD_SOURCE, 'utf8').trimEnd()}\n      return installCodexSessionStatus;\n    })()`;
   const code = [
     'window.__ModuleLoader__.load({',
     `  id: ${JSON.stringify(PLUGIN_ID)},`,
@@ -77,9 +79,9 @@ function clientBundle(version) {
     '    var exports = module.exports;',
     `    var __AGENT_THINGS_VERSION__ = ${JSON.stringify(version)};`,
     `    var __AGENT_THINGS_SIDEBAR_HTML__ = ${JSON.stringify(sidebarHtml())};`,
-    // The compact progress card runs in its own embedded page: it needs the shared presentation rules and the shared card renderer as text.
-    `    var __AGENT_THINGS_FOUNDATION_JS__ = ${JSON.stringify(fs.readFileSync(FOUNDATION_SOURCE, 'utf8'))};`,
-    `    var __AGENT_THINGS_CARD_JS__ = ${JSON.stringify(fs.readFileSync(CARD_SOURCE, 'utf8'))};`,
+    // The compact progress card mounts directly in Shadow DOM on the host page: inline shared presentation and renderer cleanly.
+    `    var __AGENT_THINGS_FOUNDATION__ = ${foundationModule};`,
+    `    var __AGENT_THINGS_INSTALL_CARD__ = ${cardFactory};`,
     body.trimEnd(),
     '    return module.exports;',
     '  },',

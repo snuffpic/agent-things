@@ -46,7 +46,45 @@
   };
   const identity = row => row.closest('[data-row-key]')?.getAttribute('data-row-key');
   const mainButton = row => [...row.querySelectorAll('[data-row-main-button]')].find(node => node.closest('[data-row]') === row);
+  function normalizeRowTitleText(raw) {
+    if (typeof raw !== 'string') return '';
+    // 剔除私有使用区（如 Claude 侧栏图标字体 U+F003）、零宽/方向控制符及非换行控制字符，避免脱离网页字体后显示为乱码。
+    const sanitized = raw.replace(
+      /[\uE000-\uF8FF\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFFC\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]|[\u{F0000}-\u{10FFFF}]/gu,
+      ''
+    );
+    const trimmed = sanitized.trim();
+    if (!trimmed) return '';
+    const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    let text = lines.length >= 2 && lines[0] === lines[1] ? lines[0] : lines.join(' ').replace(/\s+/g, ' ').trim();
+    if (text.length >= 4 && text.length % 2 === 0) {
+      const half = text.slice(0, text.length / 2);
+      if (text === half + half) text = half;
+    }
+    return text;
+  }
+
+  function extractRowTitle(row, main, fallback) {
+    const label = row?.querySelector?.('[data-row-label]') || null;
+    const candidates = [
+      label?.getAttribute?.('title'),
+      label?.getAttribute?.('aria-label'),
+      label?.innerText,
+      label?.textContent,
+      main?.getAttribute?.('aria-label'),
+      main?.getAttribute?.('title'),
+      main?.innerText,
+      main?.textContent,
+    ];
+    for (const candidate of candidates) {
+      const clean = normalizeRowTitleText(candidate);
+      if (clean) return clean;
+    }
+    return fallback;
+  }
+
   const harness = {
+    extractRowTitle,
     globalName: '__claudeSessionStatus',
     startupRows: () => [...document.querySelectorAll('.dframe-sidebar .df-session-list [data-row]')].filter(row => identity(row)?.startsWith('code:')),
     attributeFilter: ['data-row-key', 'data-selected', 'aria-current', 'class', 'hidden', 'aria-expanded', 'style', 'data-theme', 'data-mode'],
@@ -78,7 +116,7 @@
         'The Agent Things plugin is not running in this session yet. Type /reload-plugins or send a message in that session, then click again.',
         '该会话的 Agent Things 插件未在运行。请在该会话输入 /reload-plugins 或先发送一条消息，再点一次。'));
     },
-    reconcile({ mounted, unmount, attachHost, paint, paintVisibility, openPanel, closePanel, isPanelEntry }) {
+    reconcile({ mounted, unmount, attachHost, paint, paintVisibility, openPanel, closePanel, isPanelEntry, getSnapshot }) {
       syncClaudeThemeAccent();
       for (const [row, entry] of [...mounted]) {
         if (!row.isConnected || !entry.host.isConnected || identity(row) !== `code:${entry.threadId}`) unmount(entry);
@@ -89,7 +127,8 @@
         if (!key?.startsWith('code:') || row.tagName !== 'DIV' || !main) continue;
         const threadId = key.slice(5);
         if (!threadId || threadId.length > 256) continue;
-        const title = (row.querySelector('[data-row-label]')?.textContent || main.textContent || getUiText('fallbackThreadTitle', 'Session', '会话')).trim();
+        const authoritativeTitle = normalizeRowTitleText(getSnapshot?.()?.sessionTitles?.[threadId]);
+        const title = authoritativeTitle || extractRowTitle(row, main, getUiText('fallbackThreadTitle', 'Session', '会话'));
         let entry = mounted.get(row);
         if (entry) { if (entry.title !== title) { entry.title = title; paint(entry); } paintVisibility(entry); continue; }
         padding.set(row, { button: main, padding: main.style.paddingInlineStart, position: row.style.position });
@@ -681,6 +720,7 @@ if (typeof globalThis !== 'undefined' && !globalThis.__agentThingsPresentation) 
     const failed = stage === 'failed';
     const visible = Boolean(info?.available || activeStage || failed || completed);
     const command = info?.command || 'npx agent-things@latest';
+    const canUpgrade = info?.canUpgrade !== false;
     const label = activeStage
       ? (stages[stage] || stages.queued)
       : failed
@@ -699,7 +739,11 @@ if (typeof globalThis !== 'undefined' && !globalThis.__agentThingsPresentation) 
       ? `${textDict.reconnectHint || ''}\n${textDict.terminalUpgradePrefix || ''}${command}`
       : failed
         ? `${update?.error || ''}\n${textDict.terminalUpgradePrefix || ''}${command}`
-        : (completed && update?.reconnectMcp ? (textDict.reconnectMcpHint || '') : '');
+        : (completed && update?.reconnectMcp
+          ? (textDict.reconnectMcpHint || '')
+          : (!canUpgrade && info?.available && !activeStage && !failed && !completed
+            ? (info?.manualHint || `${textDict.terminalUpgradePrefix || ''}${command}`)
+            : ''));
     const currentVersion = info?.currentVersion || '';
     const unsupported = Boolean(info?.unsupported);
     const checkFailed = !visible && !unsupported && options.manualCheckStatus === 'failed';
@@ -716,6 +760,7 @@ if (typeof globalThis !== 'undefined' && !globalThis.__agentThingsPresentation) 
       active: activeStage,
       completed,
       failed,
+      showUpgradeButton: canUpgrade,
       buttonDisabled: activeStage || completed,
       label,
       buttonText,

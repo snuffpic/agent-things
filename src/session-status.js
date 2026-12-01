@@ -8,7 +8,7 @@ function installCodexSessionStatus(version, restored, embedded) {
     else if (harness?.send) harness.send(payload);
     else window.__codexSessionStatusSend(payload);
   };
-  const presentation = window.__agentThingsPresentation;
+  const presentation = embedded?.presentation || window.__agentThingsPresentation;
   let activeLang = embedded?.lang || embedded?.snapshot?.lang || window.__agentThingsConnection?.lang || window.__agentThingsLang || presentation?.lang || 'zh';
   let ui = presentation?.forLang ? presentation.forLang(activeLang) : null;
   let strings = ui?.strings || presentation?.strings || {};
@@ -33,7 +33,7 @@ function installCodexSessionStatus(version, restored, embedded) {
   let currentAccent = presentation?.accent?.normal || '#0169CC';
   let currentAccentPalette = presentation?.accent || { normal: '#0169CC', hover: '#005bb3', pressed: '#004f9c', onAccent: '#FFFFFF' };
   function resolveHostAccent(isDark = true) {
-    const raw = (window.__agentThingsHostAccent || document.documentElement.style.getPropertyValue('--agent-things-accent') || (() => {
+    const raw = ((typeof embedded?.getAccent === 'function' ? embedded.getAccent() : '') || window.__agentThingsHostAccent || document.documentElement.style.getPropertyValue('--agent-things-accent') || (() => {
       try {
         const rootStyle = getComputedStyle(document.documentElement);
         for (const varName of ['--codex-base-accent', '--color-button-accent', '--primary', '--agent-things-accent']) {
@@ -255,7 +255,7 @@ function installCodexSessionStatus(version, restored, embedded) {
     if (destroyed) return;
     measureStartup();
     if (harness?.reconcile) {
-      harness.reconcile({ mounted, unmount, attachHost, paint, paintVisibility, openPanel, closePanel, isPanelBusy: () => panel?.busy, isPanelEntry: e => panel?.entry === e });
+      harness.reconcile({ mounted, unmount, attachHost, paint, paintVisibility, openPanel, closePanel, isPanelBusy: () => panel?.busy, isPanelEntry: e => panel?.entry === e, getSnapshot: () => snapshot });
       measureStartup();
       if (panel && (!panel.entry.host.isConnected || !visible(panel.entry.host))) closePanel(false);
       else positionPanel();
@@ -406,6 +406,8 @@ function installCodexSessionStatus(version, restored, embedded) {
       for (const [state, button] of target.choices) button.setAttribute('aria-pressed', String(target.draft.state === state));
     }
     makeRing(target.titleProgress, record, true);
+    if (target.titleEl && target.titleEl.textContent !== target.entry.title) target.titleEl.textContent = target.entry.title;
+    target.shell?.setAttribute('aria-label', S('panelAriaPattern', { title: target.entry.title }));
     target.heading.setAttribute('aria-label', `${target.entry.title}, ${summary(target.entry.key)}`);
     target.statusLabel.textContent = record ? labels[record.state] : S('statusUnrecorded');
     target.statusDot.style.borderColor = record ? colors[record.state] : colors.unstarted;
@@ -556,6 +558,7 @@ function installCodexSessionStatus(version, restored, embedded) {
     `, shadow);
     if (embedded) element('style', '.shell.no-close .open-pane{right:12px}.shell.no-close.has-open-pane .title-heading{margin-right:28px}', shadow);
     if (embedded) element('style', '.shell,:host([data-color-mode=light]) .shell,:host(:not([data-color-mode=dark])) .shell{box-shadow:none}.shell{position:relative;max-width:100%;max-height:none}.panel-body{overflow:visible}', shadow);
+    if (embedded?.maxHeight > 0) element('style', `.shell{max-height:${Math.floor(embedded.maxHeight)}px}.panel-body{overflow:auto}`, shadow);
     const shell = element('div', null, shadow, 'shell');
     shell.setAttribute('role', embedded ? 'region' : 'dialog'); shell.setAttribute('aria-label', S('panelAriaPattern', { title: entry.title }));
     // 嵌入的卡片默认没有关闭按钮；宿主把卡片放进自己的弹层时传 onClose，右上角照样有关闭。
@@ -572,7 +575,7 @@ function installCodexSessionStatus(version, restored, embedded) {
     }
     const heading = element('div', null, shell, 'title-heading'); heading.tabIndex = 0;
     const titleProgress = element('span', null, heading, 'title-progress');
-    element('h2', entry.title, heading, 'title');
+    const titleEl = element('h2', entry.title, heading, 'title');
     const body = element('div', null, shell, 'panel-body');
     const overview = element('div', null, body, 'view overview');
     const statusLine = element('div', null, overview, 'status-line');
@@ -666,7 +669,7 @@ function installCodexSessionStatus(version, restored, embedded) {
     const error = element('div', null, shell, 'error'); error.setAttribute('role', 'status');
     const resolveConflict = element('button', S('resolveConflictBtn'), shell, 'text-button'); resolveConflict.hidden = true;
     controls.push(note, progress, slider, unknown, cancel, submit, clear, analyze, editOpen, resolveConflict);
-    panel = { entry, root, shell, body, heading, titleProgress, choices, note, progress, slider, range, git, error, resolveConflict, controls,
+    panel = { entry, root, shell, body, heading, titleEl, titleProgress, choices, note, progress, slider, range, git, error, resolveConflict, controls,
       statusLabel, statusDot, timestamp, scoreNumber, scoreUnit, meter, sourceLabel, overviewSummary, summaryBlock, noteOpen,
       totals, analyze, historyList, dirty: false, busy: false, analyzing: false, revision: 0, mode: 'overview' };
     const target = panel;
@@ -736,17 +739,21 @@ function installCodexSessionStatus(version, restored, embedded) {
             const failed = stage === 'failed';
             const visible = Boolean(info?.available || active || failed || completed);
             const command = info?.command || 'npx agent-things@latest';
+            const canUpgrade = info?.canUpgrade !== false;
             return {
               visible,
               active,
               completed,
               failed,
+              showUpgradeButton: canUpgrade,
               buttonDisabled: active || completed,
               label: active ? stages[stage] || stages.queued : failed ? S('updateFailedLabel') : completed
                 ? S('upgradedToPattern', { version: update?.currentVersion }) : S('updateAvailablePattern', { version: info?.latestVersion }),
               buttonText: active ? S('pleaseWait') : completed ? S('completedShort') : failed ? S('retryBtn') : S('upgradeBtn'),
               detail: options.connectionError ? `${S('reconnectHint')}\n${S('terminalUpgradePrefix')}${command}`
-                : failed ? `${update?.error || ''}\n${S('terminalUpgradePrefix')}${command}` : completed && update?.reconnectMcp ? S('reconnectMcpHint') : '',
+                : failed ? `${update?.error || ''}\n${S('terminalUpgradePrefix')}${command}`
+                  : completed && update?.reconnectMcp ? S('reconnectMcpHint')
+                    : (!canUpgrade && info?.available && !active && !failed && !completed ? (info?.manualHint || `${S('terminalUpgradePrefix')}${command}`) : ''),
               versionText: options.manualCheckStatus === 'failed' && !info?.unsupported
                 ? `${S('checkUpdateFailedLabel')}${options.checkError ? `: ${options.checkError}` : ''}`
                 : (options.manualCheckStatus === 'latest' && !info?.unsupported && info?.currentVersion ? S('alreadyLatestPattern', { version: info.currentVersion }) : (info?.currentVersion ? `v${info.currentVersion}` : '')),
@@ -760,6 +767,7 @@ function installCodexSessionStatus(version, restored, embedded) {
       appUpdate.hidden = !banner.visible;
       appUpdate.setAttribute('data-failed', String(banner.failed));
       appUpdateLabel.textContent = banner.label;
+      appUpdateButton.hidden = banner.showUpgradeButton === false;
       appUpdateButton.textContent = banner.buttonText;
       appUpdateButton.disabled = banner.buttonDisabled;
       appUpdateDetail.textContent = banner.detail;
@@ -1045,6 +1053,14 @@ function installCodexSessionStatus(version, restored, embedded) {
     const langChanged = next.lang ? setLang(next.lang) : false;
     snapshot = next;
     if (langChanged && panel) panel.applyLocale?.();
+    if (next.sessionTitles && typeof next.sessionTitles === 'object') {
+      for (const entry of mounted.values()) {
+        const authoritative = entry.threadId ? next.sessionTitles[entry.threadId] : '';
+        if (typeof authoritative === 'string' && authoritative.trim() && entry.title !== authoritative.trim()) {
+          entry.title = authoritative.trim();
+        }
+      }
+    }
     for (const entry of mounted.values()) paint(entry);
     refreshPanel();
     // 其他入口改了这个会话（保存、清除、分析、任务来源）：按单会话数据版本补读；弹窗忙时记下，空闲后补读一次。乱序回复由 historyRevision 丢弃。

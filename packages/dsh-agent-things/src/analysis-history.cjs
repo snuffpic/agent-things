@@ -46,6 +46,29 @@ function dehydrateTerminalLogs(text) {
   return compacted.join('\n');
 }
 
+// 规则 4：长 Markdown 表格脱水（保留表头、分隔线、前 2 行与末行，折叠中间数据行；满足幂等性）
+function dehydrateMarkdownTables(text) {
+  const lines = String(text || '').split('\n');
+  const out = [];
+  let buf = [];
+  const flush = () => {
+    if (buf.length > 6) {
+      out.push(...buf.slice(0, 4));
+      out.push(`| ... [表格共 ${buf.length - 2} 行数据已折叠] ... |`);
+      out.push(buf[buf.length - 1]);
+    } else {
+      out.push(...buf);
+    }
+    buf = [];
+  };
+  for (const line of lines) {
+    if (/^\s*\|.*\|\s*$/.test(line)) buf.push(line);
+    else { flush(); out.push(line); }
+  }
+  flush();
+  return out.join('\n');
+}
+
 const MACHINE_ENVELOPE_TAGS = [
   'heartbeat',
   'in-app-browser-context',
@@ -84,9 +107,10 @@ function stripLeadingEnvelopes(text) {
 
 function cleanMessage(text) {
   let value = stripLeadingEnvelopes(text);
-  // 仅应用规则 1 (代码块脱水) 与 规则 3 (终端日志脱水)，智能体正文汇报完整保留
+  // 应用代码块脱水、终端日志脱水与长 Markdown 表格脱水，智能体正文汇报完整保留
   value = dehydrateCodeBlocks(value);
   value = dehydrateTerminalLogs(value);
+  value = dehydrateMarkdownTables(value);
   return value;
 }
 
@@ -168,4 +192,4 @@ function commitCheckpoint(extracted, ledger, versions) {
     versions: { prompt: versions.prompt, schema: versions.schema, ledger: versions.ledger },
     turnHashes: extracted.turnHashes, ledger };
 }
-module.exports = { extractHistory, prepareIncremental, commitCheckpoint, stripLeadingEnvelopes, cleanMessage };
+module.exports = { extractHistory, prepareIncremental, commitCheckpoint, stripLeadingEnvelopes, cleanMessage, dehydrateMarkdownTables };

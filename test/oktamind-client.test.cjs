@@ -36,6 +36,7 @@ function fakeReact() {
     useMemo: fn => fn(),
     useCallback: fn => fn,
     useEffect: () => {},
+    useLayoutEffect: () => {},
     hooks,
   };
 }

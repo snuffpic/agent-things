@@ -116,7 +116,7 @@ function probeDshRuntime({ env = process.env, home = os.homedir(), execFn = exec
       } catch { /* ignore */ }
     } else {
       try {
-        ver = execFn('node', ['--version'], { env: buildDshExecEnv(binDir, env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).trim();
+        ver = execFn('node', ['--version'], { env: buildDshExecEnv(binDir, env, { home }), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).trim();
       } catch { /* ignore */ }
     }
     if (ver && isCompatibleNode(ver)) {
@@ -186,12 +186,74 @@ function probeDshRuntime({ env = process.env, home = os.homedir(), execFn = exec
   };
 }
 
-function buildDshExecEnv(nodeBinDir, env = process.env) {
-  if (!nodeBinDir) return { ...env };
-  const currentPath = env?.PATH || '';
+function appendUniqueDir(list, seen, dir) {
+  if (!dir || typeof dir !== 'string') return;
+  const trimmed = dir.trim();
+  if (!trimmed || seen.has(trimmed)) return;
+  seen.add(trimmed);
+  list.push(trimmed);
+}
+
+function hasExecutable(dir, name) {
+  try {
+    const candidate = path.join(dir, name);
+    return fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findPnpmInVersionManagers(home) {
+  const dirs = [];
+  const fnmDir = path.join(home, '.local/share/fnm/node-versions');
+  if (fs.existsSync(fnmDir)) {
+    try {
+      for (const ver of fs.readdirSync(fnmDir).sort().reverse()) {
+        const binDir = path.join(fnmDir, ver, 'installation/bin');
+        if (hasExecutable(binDir, 'pnpm')) dirs.push(binDir);
+      }
+    } catch { /* ignore */ }
+  }
+  const nvmDir = path.join(home, '.nvm/versions/node');
+  if (fs.existsSync(nvmDir)) {
+    try {
+      for (const ver of fs.readdirSync(nvmDir).sort().reverse()) {
+        const binDir = path.join(nvmDir, ver, 'bin');
+        if (hasExecutable(binDir, 'pnpm')) dirs.push(binDir);
+      }
+    } catch { /* ignore */ }
+  }
+  return dirs;
+}
+
+function buildDshExecEnv(nodeBinDir, env = process.env, { home = os.homedir() } = {}) {
+  const seen = new Set();
+  const pathList = [];
+  appendUniqueDir(pathList, seen, nodeBinDir);
+  for (const dir of String(env?.PATH || '').split(path.delimiter)) {
+    appendUniqueDir(pathList, seen, dir);
+  }
+  const optionalUserDirs = [
+    path.join(home, 'Library/pnpm'),
+    path.join(home, '.local/share/pnpm'),
+    path.join(home, '.local/bin'),
+    path.join(home, '.volta/bin'),
+    path.join(home, '.bun/bin'),
+  ];
+  for (const dir of optionalUserDirs) {
+    if (fs.existsSync(dir)) appendUniqueDir(pathList, seen, dir);
+  }
+  for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']) {
+    appendUniqueDir(pathList, seen, dir);
+  }
+  if (!pathList.some(dir => hasExecutable(dir, 'pnpm'))) {
+    for (const dir of findPnpmInVersionManagers(home)) {
+      appendUniqueDir(pathList, seen, dir);
+    }
+  }
   return {
     ...env,
-    PATH: currentPath ? `${nodeBinDir}${path.delimiter}${currentPath}` : nodeBinDir,
+    PATH: pathList.join(path.delimiter),
   };
 }
 
@@ -232,7 +294,7 @@ function installDshPlugin({
     throw new Error(`DeepSeek Harness requires Node >= v${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 (detected ${runtime.nodeVersion || 'unknown'} alongside ${runtime.binary})`);
   }
 
-  const execEnv = buildDshExecEnv(runtime.nodeBinDir, env);
+  const execEnv = buildDshExecEnv(runtime.nodeBinDir, env, { home });
   const targetProfiles = Array.isArray(profiles) && profiles.length
     ? profiles
     : (runtime.profiles.length ? runtime.profiles : ['web']);
@@ -286,7 +348,7 @@ function uninstallDshPlugin({
   const runtime = probeDshRuntime({ env, home, execFn });
   const targetProfiles = Array.isArray(profiles) && profiles.length ? profiles : runtime.pluginProfiles;
   const removed = [];
-  const execEnv = buildDshExecEnv(runtime.nodeBinDir, env);
+  const execEnv = buildDshExecEnv(runtime.nodeBinDir, env, { home });
 
   for (const profile of targetProfiles) {
     const pkgPath = path.join(runtime.dshHome, 'profiles', profile, 'package.json');

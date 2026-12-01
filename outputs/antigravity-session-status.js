@@ -390,6 +390,34 @@
     }
   }
 
+  function findTitleContainer(row) {
+    if (!row || !row.children) return row;
+    const candidates = [...row.children].filter(el => {
+      if (!el) return false;
+      if (el.tagName === 'A') return false;
+      if (el.hasAttribute?.('data-agy-powertools-root')) return false;
+      if (el.classList?.contains?.('agy-sb-beam-layer')) return false;
+      if (el.getAttribute?.('aria-hidden') === 'true') return false;
+      return true;
+    });
+    return candidates.find(el => el.tagName === 'DIV') || candidates[0] || row;
+  }
+
+  function reconcileRowSlot(row, titleContainer) {
+    let slot = titleContainer.querySelector?.(':scope > [data-antigravity-status-slot]') || null;
+    const allSlots = row.querySelectorAll ? [...row.querySelectorAll('[data-antigravity-status-slot]')] : [];
+    for (const candidate of allSlots) {
+      if (candidate === slot) continue;
+      if (!slot) {
+        slot = candidate;
+        titleContainer.prepend(slot);
+      } else {
+        candidate.remove?.();
+      }
+    }
+    return slot;
+  }
+
   const harness = {
     globalName: '__antigravitySessionStatus',
     attributeFilter: ['data-cascade-id', 'class', 'hidden', 'aria-expanded', 'style'],
@@ -603,8 +631,17 @@
         }
 
         const title = extractSessionTitle(row);
+        const titleContainer = findTitleContainer(row);
         let entry = mounted.get(row);
         if (entry) {
+          if (entry.slot && entry.slot.parentElement !== titleContainer) {
+            titleContainer.prepend(entry.slot);
+          }
+          if (row.querySelectorAll) {
+            for (const extraSlot of row.querySelectorAll('[data-antigravity-status-slot]')) {
+              if (extraSlot !== entry.slot) extraSlot.remove?.();
+            }
+          }
           if (entry.title !== title) {
             entry.title = title;
             paint(entry);
@@ -614,9 +651,7 @@
         }
 
         const key = JSON.stringify(['local', cascadeId]);
-        // Title container is typically children[1]
-        const titleContainer = row.children[1] || row;
-        let slot = titleContainer.querySelector(':scope > [data-antigravity-status-slot]');
+        let slot = reconcileRowSlot(row, titleContainer);
         if (!slot) {
           slot = document.createElement('div');
           slot.setAttribute('data-antigravity-status-slot', '');
@@ -665,6 +700,8 @@
         paint(entry);
       }
     },
+    findTitleContainer,
+    reconcileRowSlot,
   };
 
   window.__sessionStatusHarness = harness;
@@ -1917,9 +1954,18 @@ function installCodexSessionStatus(version, restored, embedded) {
   function detectPanelColorMode(entry) {
     if (embedded) return embedded.theme && ['light', 'dark'].includes(embedded.theme) ? embedded.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     for (let node = entry?.row; node; node = node.parentElement) {
-      const rgba = getComputedStyle(node).backgroundColor.match(/[\d.]+/g)?.map(Number);
-      if (!rgba || (rgba[3] ?? 1) < .95) continue;
-      return rgba[0] * .2126 + rgba[1] * .7152 + rgba[2] * .0722 < 150 ? 'dark' : 'light';
+      const bg = getComputedStyle(node).backgroundColor;
+      let r, g, b, a = 1;
+      let m = bg.match(/^color\(\s*[\w-]+\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)(%?))?\s*\)/i);
+      if (m) {
+        r = Number(m[1]) * 255; g = Number(m[2]) * 255; b = Number(m[3]) * 255;
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else if ((m = bg.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)/i))) {
+        r = Number(m[1]); g = Number(m[2]); b = Number(m[3]);
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else continue;
+      if (a < .95) continue;
+      return r * .2126 + g * .7152 + b * .0722 < 150 ? 'dark' : 'light';
     }
     const docTheme = typeof document !== 'undefined'
       ? (document.documentElement?.getAttribute?.('data-theme') || document.documentElement?.dataset?.mode || (document.body?.classList?.contains('theme-light') ? 'light' : document.body?.classList?.contains('theme-dark') ? 'dark' : ''))
@@ -1940,9 +1986,18 @@ function installCodexSessionStatus(version, restored, embedded) {
     // Read the painted page background, whose luminance represents its theme.
     let mode = null;
     for (let node = panel.entry.row; node; node = node.parentElement) {
-      const rgba = getComputedStyle(node).backgroundColor.match(/[\d.]+/g)?.map(Number);
-      if (!rgba || (rgba[3] ?? 1) < .95) continue;
-      mode = rgba[0] * .2126 + rgba[1] * .7152 + rgba[2] * .0722 < 150 ? 'dark' : 'light';
+      const bg = getComputedStyle(node).backgroundColor;
+      let r, g, b, a = 1;
+      let m = bg.match(/^color\(\s*[\w-]+\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)(%?))?\s*\)/i);
+      if (m) {
+        r = Number(m[1]) * 255; g = Number(m[2]) * 255; b = Number(m[3]) * 255;
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else if ((m = bg.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)/i))) {
+        r = Number(m[1]); g = Number(m[2]); b = Number(m[3]);
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else continue;
+      if (a < .95) continue;
+      mode = r * .2126 + g * .7152 + b * .0722 < 150 ? 'dark' : 'light';
       break;
     }
     mode ||= panel.root.getAttribute('data-color-mode') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');

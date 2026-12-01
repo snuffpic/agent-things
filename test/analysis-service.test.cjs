@@ -303,3 +303,84 @@ test('analysis schemas document task title and short summary roles against statu
     assert.ok(typeof taskProps.summary.description === 'string' && taskProps.summary.description.length > 20, `${file} summary needs description`);
   }
 });
+
+test('analysis service repairs hallucinated, duplicated, and colliding knownTaskIds before ledger merge', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'status-sanitize-ids-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = new ManualStatusStore(path.join(directory, 'state.json'));
+  const key = JSON.stringify(['local', 'local:thread']);
+  const turns = [
+    {
+      id: 't1',
+      status: 'completed',
+      items: [
+        { id: 'u1', type: 'userMessage', content: [{ type: 'text', text: '实现登录与权限校验' }] },
+        { id: 'a1', type: 'agentMessage', phase: 'final_answer', text: '已完成登录与权限校验' },
+      ],
+    },
+  ];
+  let call = 0;
+  const service = new AnalysisService({
+    store,
+    makeServer: () => ({
+      initialize: async () => {},
+      close: async () => {},
+      request: async (_, params) => ({ data: params.sortDirection === 'desc' ? [turns.at(-1)] : turns, nextCursor: null }),
+    }),
+    run: async ({ input }) => {
+      call++;
+      if (call === 1) {
+        return {
+          summary: '初始完成两项',
+          tasks: [
+            { knownTaskId: null, title: '实现用户登录接口', summary: '实现登录接口', status: 'in_progress', evidenceRefs: ['u1'] },
+            { knownTaskId: null, title: '编写权限校验中间件', summary: '编写权限中间件', status: 'done', evidenceRefs: ['a2'] },
+          ],
+          removedTaskIds: [],
+        };
+      }
+      const existing = input.previousLedger.tasks;
+      const loginId = existing[0].id;
+      const authId = existing[1].id;
+      const ref = input.events[0].ref;
+      // 1. Corrupt UUID for login task (last char altered) -> recovered via unique title match
+      // 2. Duplicate authId twice: once with same title (dedup), once with a different title (demote to new task)
+      // 3. Unknown bogus UUID on brand-new task -> demote to null (new task)
+      // 4. Colliding removedTaskIds containing authId (being updated), unknown id, and duplicates -> cleaned safely
+      const mangledLoginId = `${loginId.slice(0, -1)}${loginId.endsWith('0') ? '1' : '0'}`;
+      return {
+        summary: '增量更新全部完成',
+        tasks: [
+          { knownTaskId: mangledLoginId, title: '实现用户登录接口', summary: '登录接口完成', status: 'done', evidenceRefs: ['u1', ref] },
+          { knownTaskId: authId, title: '编写权限校验中间件', summary: '权限中间件', status: 'in_progress', evidenceRefs: ['a2'] },
+          { knownTaskId: authId, title: '编写权限校验中间件', summary: '权限中间件完成', status: 'done', evidenceRefs: ['a2', ref] },
+          { knownTaskId: authId, title: '补充端到端鉴权测试', summary: '补充鉴权测试', status: 'todo', evidenceRefs: [ref] },
+          { knownTaskId: 'hallucinated-task-99', title: '整理接口错误码文档', summary: '整理错误码文档', status: 'todo', evidenceRefs: [ref] },
+        ],
+        removedTaskIds: [authId, 'non-existent-id', authId],
+      };
+    },
+  });
+
+  await service.analyze(key);
+  assert.equal(store.getProgress(key).tasks.length, 2);
+
+  turns.push({
+    id: 't2',
+    status: 'completed',
+    items: [
+      { id: 'u2', type: 'userMessage', content: [{ type: 'text', text: '继续验收并补充测试与文档' }] },
+      { id: 'a2', type: 'agentMessage', phase: 'final_answer', text: '已补充测试与文档任务' },
+    ],
+  });
+
+  await service.analyze(key);
+  const progress = store.getProgress(key);
+  assert.equal(progress.tasks.length, 4);
+  assert.equal(progress.tasks.find(t => t.title === '实现用户登录接口')?.status, 'done');
+  assert.equal(progress.tasks.find(t => t.title === '编写权限校验中间件')?.status, 'done');
+  assert.ok(progress.tasks.some(t => t.title === '补充端到端鉴权测试' && t.status === 'todo'));
+  assert.ok(progress.tasks.some(t => t.title === '整理接口错误码文档' && t.status === 'todo'));
+  const logLines = fs.readFileSync(path.join(directory, 'analysis.jsonl'), 'utf8');
+  assert.match(logLines, /"event":"model\.result\.sanitized"/);
+});

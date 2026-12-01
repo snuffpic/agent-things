@@ -389,6 +389,13 @@ async function executeSetupUnlocked({ lang = 'zh', enabledApps = ['codex', 'anti
       // 提交收尾异常：向外层抛出由外层统一判定提交状态
       throw commitErr;
     }
+    const updateStatusFile = path.join(DATA_DIR, 'npm-update.json');
+    try {
+      if (fs.existsSync(updateStatusFile)) {
+        const updateState = JSON.parse(fs.readFileSync(updateStatusFile, 'utf8'));
+        if (updateState?.stage === 'failed') fs.rmSync(updateStatusFile, { force: true });
+      }
+    } catch { /* ignore stale update status cleanup error */ }
     if (enabledApps.includes('antigravity')) restartStaleThingsSidecar(home);
   } catch (error) {
     // 1. 提交状态判定：必须在执行任何撤销/回滚操作之前确认提交结果

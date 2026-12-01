@@ -226,9 +226,20 @@ async function startUpdateUnlocked() {
   const queued = { id, stage: 'queued', pid: null, startedAt: new Date().toISOString() };
   writeJson(STATUS_FILE, queued);
   try {
+    const nodeBinDir = path.dirname(resolveNode());
+    const updatePath = [...new Set([
+      ...String(process.env?.PATH || '').split(path.delimiter).filter(Boolean),
+      nodeBinDir,
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin',
+    ])].join(path.delimiter);
     launchd.writePlist({ Label: launchd.UPDATE_LABEL,
       ProgramArguments: [resolveNode(), __filename, '--worker', id], RunAtLoad: true, ProcessType: 'Background',
-      EnvironmentVariables: { NODE_OPTIONS: '', NODE_PATH: '' },
+      EnvironmentVariables: { NODE_OPTIONS: '', NODE_PATH: '', PATH: updatePath },
       StandardOutPath: path.join(DATA_DIR, 'npm-update.log'), StandardErrorPath: path.join(DATA_DIR, 'npm-update.err.log'),
     }, PLIST);
     launchd.bootstrap(PLIST);

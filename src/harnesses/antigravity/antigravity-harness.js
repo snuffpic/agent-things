@@ -387,6 +387,34 @@
     }
   }
 
+  function findTitleContainer(row) {
+    if (!row || !row.children) return row;
+    const candidates = [...row.children].filter(el => {
+      if (!el) return false;
+      if (el.tagName === 'A') return false;
+      if (el.hasAttribute?.('data-agy-powertools-root')) return false;
+      if (el.classList?.contains?.('agy-sb-beam-layer')) return false;
+      if (el.getAttribute?.('aria-hidden') === 'true') return false;
+      return true;
+    });
+    return candidates.find(el => el.tagName === 'DIV') || candidates[0] || row;
+  }
+
+  function reconcileRowSlot(row, titleContainer) {
+    let slot = titleContainer.querySelector?.(':scope > [data-antigravity-status-slot]') || null;
+    const allSlots = row.querySelectorAll ? [...row.querySelectorAll('[data-antigravity-status-slot]')] : [];
+    for (const candidate of allSlots) {
+      if (candidate === slot) continue;
+      if (!slot) {
+        slot = candidate;
+        titleContainer.prepend(slot);
+      } else {
+        candidate.remove?.();
+      }
+    }
+    return slot;
+  }
+
   const harness = {
     globalName: '__antigravitySessionStatus',
     attributeFilter: ['data-cascade-id', 'class', 'hidden', 'aria-expanded', 'style'],
@@ -600,8 +628,17 @@
         }
 
         const title = extractSessionTitle(row);
+        const titleContainer = findTitleContainer(row);
         let entry = mounted.get(row);
         if (entry) {
+          if (entry.slot && entry.slot.parentElement !== titleContainer) {
+            titleContainer.prepend(entry.slot);
+          }
+          if (row.querySelectorAll) {
+            for (const extraSlot of row.querySelectorAll('[data-antigravity-status-slot]')) {
+              if (extraSlot !== entry.slot) extraSlot.remove?.();
+            }
+          }
           if (entry.title !== title) {
             entry.title = title;
             paint(entry);
@@ -611,9 +648,7 @@
         }
 
         const key = JSON.stringify(['local', cascadeId]);
-        // Title container is typically children[1]
-        const titleContainer = row.children[1] || row;
-        let slot = titleContainer.querySelector(':scope > [data-antigravity-status-slot]');
+        let slot = reconcileRowSlot(row, titleContainer);
         if (!slot) {
           slot = document.createElement('div');
           slot.setAttribute('data-antigravity-status-slot', '');
@@ -662,6 +697,8 @@
         paint(entry);
       }
     },
+    findTitleContainer,
+    reconcileRowSlot,
   };
 
   window.__sessionStatusHarness = harness;

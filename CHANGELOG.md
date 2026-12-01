@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.8 (2026-12-01)
+
+- **Long-context analysis task-ID resilience**: Sanitized model-returned `knownTaskId` and `removedTaskIds` before ledger merge (`src/analysis-service.cjs`)—recovering slightly misquoted UUIDs by unique task title match, deduplicating repeated updates, resolving update-vs-remove collisions, and safely demoting unknown IDs to new tasks—so long-session updates never abort with "Conflicting task identifier".
+- **Background updater & DSH `pnpm` PATH fix**: Augmented `launchd` updater `EnvironmentVariables.PATH` (`src/npm-updates.cjs`) and `buildDshExecEnv` (`src/harnesses/deepseek/dsh-installer.cjs`) with Homebrew, standard, and user `pnpm` locations, and cleared stale `failed` update state after successful manual setup (`src/cli/setup-orchestrator.cjs`).
+- **Antigravity sidebar ring & light-mode fixes**: Selected the sidebar row's title container structurally and migrated any displaced slot (`antigravity-harness.js`) so third-party beam overlays never push the ring onto the title text; added CSS Color 4 `color(srgb ...)` and space-separated `rgb()` luminance parsing (`session-status.js`) so light themes no longer render dark popovers.
+
+---
+
+- **长会话分析任务标识容错**：在账本合并前增加任务 ID 安全归一化（`src/analysis-service.cjs`），支持抄错的 UUID 按唯一标题自动找回、同任务重复输出去重、更新与移除冲突消解及未知 ID 安全降级新建，避免长对话分析因偶发模型偏差报「任务标识冲突」。
+- **后台自升级与 DSH `pnpm` 路径修复**：为 `launchd` 后台升级器与 DeepSeek Harness 插件安装器（`npm-updates.cjs`、`dsh-installer.cjs`）自动补齐 Homebrew、标准路径及用户级 `pnpm` 目录，并在手动同步安装提交成功后自动清理旧失败状态（`setup-orchestrator.cjs`）。
+- **Antigravity 圆环防错位与浅色模式修复**：按 DOM 语义精准定位侧栏标题容器并自动迁回误挂槽位（`antigravity-harness.js`），避免第三方流光层插入后将圆环挤进居中链接与文字重叠；兼容 CSS Color 4 `color(srgb ...)` 与空格分隔 `rgb()` 背景亮度解析（`session-status.js`），修复浅色模式下浮层误判为深色的问题。
+
 ## 1.3.7 (2026-11-29)
 
 - **OKtaMind session rings**: Selecting or hovering an untracked session shows an empty ring. Clicking it opens that session's progress card.

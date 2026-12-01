@@ -12,6 +12,7 @@ const {
   BUNDLE_NAME,
   isCompatibleNode,
   probeDshRuntime,
+  buildDshExecEnv,
   installDshPlugin,
   uninstallDshPlugin,
 } = require('../src/harnesses/deepseek/dsh-installer.cjs');
@@ -1272,4 +1273,23 @@ test('Plugin manager configuration slot (plugins.bundle.config) uses DSH primiti
     on: () => {},
   }, { stateFile: path.join(root, 'host-state.json'), enableMcp: false });
   assert.ok(hostRoutes.has('/api/agent-things/analysis-config'));
+});
+
+test('buildDshExecEnv augments minimal launchd PATH with Homebrew, standard, and user pnpm directories without duplicates', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-env-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const home = path.join(root, 'home');
+  const nodeBin = path.join(root, 'fnm/v24.19.0/bin');
+  const userPnpmDir = path.join(home, 'Library/pnpm');
+  fs.mkdirSync(nodeBin, { recursive: true });
+  fs.mkdirSync(userPnpmDir, { recursive: true });
+
+  const env = buildDshExecEnv(nodeBin, { PATH: '/usr/bin:/bin:/usr/bin' }, { home });
+  const parts = env.PATH.split(path.delimiter);
+  assert.equal(parts[0], nodeBin);
+  assert.equal(new Set(parts).size, parts.length, 'PATH must not contain duplicates');
+  assert.ok(parts.includes(userPnpmDir));
+  assert.ok(parts.includes('/opt/homebrew/bin'));
+  assert.ok(parts.includes('/usr/local/bin'));
 });

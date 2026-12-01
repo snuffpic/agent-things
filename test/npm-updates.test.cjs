@@ -184,6 +184,7 @@ test('launchd update job is independent of host services and duplicate starts ar
   assert.equal(fixture.api.readUpdateStatus().stage, 'queued');
   assert.equal(plist.ProgramArguments.at(-1), fixture.api.readUpdateStatus().id);
   assert.equal(plist.KeepAlive, undefined);
+  assert.ok(plist.EnvironmentVariables.PATH.split(path.delimiter).includes('/opt/homebrew/bin'));
   await assert.rejects(fixture.api.startUpdate(), /正在进行/);
 });
 

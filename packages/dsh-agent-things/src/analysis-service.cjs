@@ -13,6 +13,76 @@ const { nextBatch, measureRequest, splitAdaptiveBatches, FULL_PASS_MAX_BYTES, FU
 const { errorDetails, progressError } = require('./progress-error.cjs');
 const { readConfiguredLang } = require('./i18n.cjs');
 const versions = { prompt: '5', schema: '5', ledger: '3' };
+const normalizeTaskTitle = title => String(title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Normalize model-emitted task identifiers before mergeAnalysis so minor UUID typos,
+ * duplicated task entries, or update-vs-remove collisions from long-context runs do not discard the batch.
+ */
+function sanitizeModelTaskIds(previousLedger, output) {
+  if (!output || typeof output !== 'object' || !Array.isArray(output.tasks) || !Array.isArray(output.removedTaskIds)) {
+    return { output, repairs: null };
+  }
+  const previousTasks = Array.isArray(previousLedger?.tasks) ? previousLedger.tasks : [];
+  const knownMap = new Map(previousTasks.map(task => [task.id, task]));
+  const titleToId = new Map();
+  for (const task of previousTasks) {
+    const key = normalizeTaskTitle(task.title);
+    if (!key) continue;
+    titleToId.set(key, titleToId.has(key) ? null : task.id);
+  }
+  const directKnownIds = new Set(
+    output.tasks
+      .map(task => (task && typeof task === 'object' ? task.knownTaskId : null))
+      .filter(id => typeof id === 'string' && knownMap.has(id)),
+  );
+  const repairs = { remappedByTitle: 0, unknownCleared: 0, deduped: 0, duplicateDemoted: 0, removedCleaned: 0 };
+  const seen = new Map();
+  const tasks = [];
+
+  for (const task of output.tasks) {
+    if (!task || typeof task !== 'object' || typeof task.title !== 'string') {
+      tasks.push(task);
+      continue;
+    }
+    let id = task.knownTaskId;
+    if (typeof id === 'string' && !knownMap.has(id)) {
+      const matchedId = titleToId.get(normalizeTaskTitle(task.title));
+      if (matchedId && !directKnownIds.has(matchedId) && !seen.has(matchedId)) {
+        id = matchedId;
+        repairs.remappedByTitle++;
+      } else {
+        id = null;
+        repairs.unknownCleared++;
+      }
+    }
+    if (typeof id === 'string' && seen.has(id)) {
+      const existingIndex = seen.get(id);
+      if (normalizeTaskTitle(tasks[existingIndex].title) === normalizeTaskTitle(task.title)) {
+        tasks[existingIndex] = { ...task, knownTaskId: id };
+        repairs.deduped++;
+        continue;
+      }
+      id = null;
+      repairs.duplicateDemoted++;
+    }
+    if (typeof id === 'string') seen.set(id, tasks.length);
+    tasks.push({ ...task, knownTaskId: id });
+  }
+
+  const removedTaskIds = [];
+  const seenRemoved = new Set();
+  for (const id of output.removedTaskIds) {
+    if (typeof id !== 'string' || !knownMap.has(id) || seen.has(id) || seenRemoved.has(id)) {
+      repairs.removedCleaned++;
+      continue;
+    }
+    seenRemoved.add(id);
+    removedTaskIds.push(id);
+  }
+
+  return { output: { ...output, tasks, removedTaskIds }, repairs };
+}
 class AnalysisService {
   constructor({ store, onChange = () => {}, makeServer, run,
     inspectGitFn = null,
@@ -165,7 +235,11 @@ class AnalysisService {
         log('model.batch.start', { eventCount: events.length, inputBytes: budget.inputBytes, bytes: budget.bytes, estimatedTokens: budget.estimatedTokens });
         const result = await this.run({ prompt, schema, log, signal: job.controller.signal, input, maxBytes: this.maxBytes, tokenBudget: this.tokenBudget, lang, instructions });
         job.controller.signal.throwIfAborted();
-        ledger = mergeAnalysis(ledger, result, allowedRefs, { lang });
+        const { output: sanitizedResult, repairs } = sanitizeModelTaskIds(ledger, result);
+        if (repairs && Object.values(repairs).some(count => count > 0)) {
+          log('model.result.sanitized', repairs);
+        }
+        ledger = mergeAnalysis(ledger, sanitizedResult, allowedRefs, { lang });
         log('model.batch.complete', { totalTasks: ledger.totalTasks, completedTasks: ledger.completedTasks, percent: ledger.percent });
       }
       job.controller.signal.throwIfAborted();
@@ -195,4 +269,4 @@ class AnalysisService {
     await Promise.allSettled(jobs.map(job => job.promise));
   }
 }
-module.exports = { AnalysisService };
+module.exports = { AnalysisService, sanitizeModelTaskIds };

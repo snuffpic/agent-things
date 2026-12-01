@@ -1293,9 +1293,18 @@ function installCodexSessionStatus(version, restored, embedded) {
   function detectPanelColorMode(entry) {
     if (embedded) return embedded.theme && ['light', 'dark'].includes(embedded.theme) ? embedded.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     for (let node = entry?.row; node; node = node.parentElement) {
-      const rgba = getComputedStyle(node).backgroundColor.match(/[\d.]+/g)?.map(Number);
-      if (!rgba || (rgba[3] ?? 1) < .95) continue;
-      return rgba[0] * .2126 + rgba[1] * .7152 + rgba[2] * .0722 < 150 ? 'dark' : 'light';
+      const bg = getComputedStyle(node).backgroundColor;
+      let r, g, b, a = 1;
+      let m = bg.match(/^color\(\s*[\w-]+\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)(%?))?\s*\)/i);
+      if (m) {
+        r = Number(m[1]) * 255; g = Number(m[2]) * 255; b = Number(m[3]) * 255;
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else if ((m = bg.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)/i))) {
+        r = Number(m[1]); g = Number(m[2]); b = Number(m[3]);
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else continue;
+      if (a < .95) continue;
+      return r * .2126 + g * .7152 + b * .0722 < 150 ? 'dark' : 'light';
     }
     const docTheme = typeof document !== 'undefined'
       ? (document.documentElement?.getAttribute?.('data-theme') || document.documentElement?.dataset?.mode || (document.body?.classList?.contains('theme-light') ? 'light' : document.body?.classList?.contains('theme-dark') ? 'dark' : ''))
@@ -1316,9 +1325,18 @@ function installCodexSessionStatus(version, restored, embedded) {
     // Read the painted page background, whose luminance represents its theme.
     let mode = null;
     for (let node = panel.entry.row; node; node = node.parentElement) {
-      const rgba = getComputedStyle(node).backgroundColor.match(/[\d.]+/g)?.map(Number);
-      if (!rgba || (rgba[3] ?? 1) < .95) continue;
-      mode = rgba[0] * .2126 + rgba[1] * .7152 + rgba[2] * .0722 < 150 ? 'dark' : 'light';
+      const bg = getComputedStyle(node).backgroundColor;
+      let r, g, b, a = 1;
+      let m = bg.match(/^color\(\s*[\w-]+\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)(%?))?\s*\)/i);
+      if (m) {
+        r = Number(m[1]) * 255; g = Number(m[2]) * 255; b = Number(m[3]) * 255;
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else if ((m = bg.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)/i))) {
+        r = Number(m[1]); g = Number(m[2]); b = Number(m[3]);
+        a = m[4] === undefined ? 1 : (m[5] ? Number(m[4]) / 100 : Number(m[4]));
+      } else continue;
+      if (a < .95) continue;
+      mode = r * .2126 + g * .7152 + b * .0722 < 150 ? 'dark' : 'light';
       break;
     }
     mode ||= panel.root.getAttribute('data-color-mode') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');

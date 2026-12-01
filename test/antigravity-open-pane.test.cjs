@@ -611,3 +611,68 @@ test('Redux 派发异常降级兜底：store.dispatch 抛错时不中断并降�
     env.dispose?.();
   }
 });
+
+test('Agy Powertools 流光层注入后仍命中标题 div 并将误挂槽位迁回标题容器', () => {
+  const env = createHarnessTestEnv({ convId: 'conv-beam-row' });
+  try {
+    const beamSpan = {
+      tagName: 'SPAN',
+      classList: createMockClassList(['agy-sb-beam-layer']),
+      hasAttribute: attr => attr === 'data-agy-powertools-root' || attr === 'aria-hidden',
+      getAttribute: attr => (attr === 'aria-hidden' ? 'true' : null),
+    };
+    const slotInAnchor = {
+      tagName: 'DIV',
+      removed: false,
+      parentElement: null,
+      remove() {
+        this.removed = true;
+      },
+    };
+    const anchorLink = {
+      tagName: 'A',
+      classList: createMockClassList(['agy-button']),
+      hasAttribute: () => false,
+      getAttribute: () => null,
+    };
+    slotInAnchor.parentElement = anchorLink;
+
+    const titleChildren = [];
+    const titleDiv = {
+      tagName: 'DIV',
+      classList: createMockClassList(['relative', 'flex']),
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      prepend(node) {
+        node.parentElement = titleDiv;
+        titleChildren.unshift(node);
+      },
+      querySelector(sel) {
+        if (sel === ':scope > [data-antigravity-status-slot]') {
+          return titleChildren[0] || null;
+        }
+        return null;
+      },
+    };
+
+    const row = {
+      children: [beamSpan, anchorLink, titleDiv],
+      querySelectorAll(sel) {
+        if (sel === '[data-antigravity-status-slot]') {
+          return [slotInAnchor, ...titleChildren].filter(n => !n.removed);
+        }
+        return [];
+      },
+    };
+
+    const target = env.harness.findTitleContainer(row);
+    assert.equal(target, titleDiv, '必须跳过流光层 <span> 与隐形 <a>，精确命中标题 <div>');
+
+    const migrated = env.harness.reconcileRowSlot(row, target);
+    assert.equal(migrated, slotInAnchor);
+    assert.equal(slotInAnchor.parentElement, titleDiv);
+    assert.equal(titleChildren[0], slotInAnchor);
+  } finally {
+    env.dispose?.();
+  }
+});

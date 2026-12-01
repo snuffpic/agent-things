@@ -39,6 +39,21 @@ test('panel follows an actual page theme change and preserves it across transpar
   assert.equal(f.attributes.get('data-color-mode'), 'light');
 });
 
+test('panel parses CSS Color 4 color(srgb ...) and space-separated rgb/rgba backgrounds accurately', () => {
+  const lightSrgb = fixture('color(srgb 0.895375 0.895884 0.89807)');
+  lightSrgb.position();
+  assert.equal(lightSrgb.attributes.get('data-color-mode'), 'light');
+
+  const darkSrgb = fixture('color(srgb 0.1 0.1 0.1)');
+  darkSrgb.position();
+  assert.equal(darkSrgb.attributes.get('data-color-mode'), 'dark');
+
+  const translucentSrgb = fixture('rgb(245 245 245 / 1)');
+  translucentSrgb.row.backgroundColor = 'color(srgb 0 0 0 / 0.06)';
+  translucentSrgb.position();
+  assert.equal(translucentSrgb.attributes.get('data-color-mode'), 'light');
+});
+
 test('light-mode flash prevention invariants across Codex, Antigravity, and Claude card sources', () => {
   // 1. session-status.js: detached root with data-color-mode set before append + no .shell background fade + light @media fallback
   const openPanelStart = source.indexOf('  function openPanel(entry)');

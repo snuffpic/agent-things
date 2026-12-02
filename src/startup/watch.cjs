@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile, spawn } = require('node:child_process');
@@ -9,6 +10,119 @@ const { CDP_PORT } = require('../cdp.cjs');
 const { StartupController } = require('./controller.cjs');
 
 const run = promisify(execFile);
+const CODEX_BUNDLE_ID = 'com.openai.codex';
+// Newer ChatGPT.app (com.openai.codex) reveals a startupScreen window while
+// runMainAppStartup() is still awaiting app-server / SQLite initialization.
+// Terminating during that window disposes the RPC stub and triggers a modal
+// "ChatGPT failed to start" dialog. Wait for its startup-complete log marker
+// (or a conservative fallback settle window if the log file is unavailable).
+const CODEX_FALLBACK_SETTLE_MS = 7000;
+const CODEX_MAX_PROBE_AGE_MS = 120000;
+const CODEX_LOG_READ_WINDOW = 65536;
+const CODEX_READY_MARKERS = [
+  'Host startup critical-path phases completed',
+  'IAB_LIFECYCLE registered browser sidebar window',
+  '[startup][renderer] app routes mounted',
+];
+const CODEX_FAILED_MARKER = 'Desktop bootstrap failed to start the main app';
+
+function utcDateDir(baseDir, timestampMs) {
+  const date = new Date(timestampMs);
+  const year = String(date.getUTCFullYear());
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return path.join(baseDir, year, month, day);
+}
+
+function readLogSlice(filePath, size) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    if (size <= CODEX_LOG_READ_WINDOW * 2) {
+      const buffer = Buffer.alloc(size);
+      const bytesRead = fs.readSync(fd, buffer, 0, size, 0);
+      return buffer.toString('utf8', 0, bytesRead);
+    }
+    const head = Buffer.alloc(CODEX_LOG_READ_WINDOW);
+    const tail = Buffer.alloc(CODEX_LOG_READ_WINDOW);
+    const headBytes = fs.readSync(fd, head, 0, CODEX_LOG_READ_WINDOW, 0);
+    const tailBytes = fs.readSync(fd, tail, 0, CODEX_LOG_READ_WINDOW, size - CODEX_LOG_READ_WINDOW);
+    return `${head.toString('utf8', 0, headBytes)}\n${tail.toString('utf8', 0, tailBytes)}`;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function inspectCodexStartup(app, { logsDir, now = Date.now(), fallbackSettleMs = CODEX_FALLBACK_SETTLE_MS } = {}) {
+  if (!logsDir || !app || !app.argumentsKnown || app.debugPort !== null || !app.finishedLaunching || !(app.windows > 0)) {
+    return null;
+  }
+  if (!Number.isFinite(app.launchedAt) || app.launchedAt <= 0) return null;
+  const ageMs = now - app.launchedAt;
+  if (ageMs > CODEX_MAX_PROBE_AGE_MS) return null;
+
+  const dirs = new Set([utcDateDir(logsDir, app.launchedAt), utcDateDir(logsDir, now)]);
+  const pidToken = `-${app.pid}-`;
+  const minMtimeMs = app.launchedAt - 5000;
+  const matches = [];
+  for (const dir of dirs) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (!name.startsWith('codex-desktop-') || !name.endsWith('.log') || !name.includes(pidToken)) continue;
+      const fullPath = path.join(dir, name);
+      let stat;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || stat.size === 0 || stat.mtimeMs < minMtimeMs) continue;
+      matches.push({ fullPath, size: stat.size, mtimeMs: stat.mtimeMs });
+    }
+  }
+
+  if (matches.length === 0) {
+    return { startupReady: ageMs >= fallbackSettleMs };
+  }
+
+  let sawFailure = false;
+  for (const file of matches) {
+    let content;
+    try {
+      content = readLogSlice(file.fullPath, file.size);
+    } catch {
+      continue;
+    }
+    if (CODEX_READY_MARKERS.some(marker => content.includes(marker))) {
+      return { startupReady: true };
+    }
+    if (content.includes(CODEX_FAILED_MARKER)) {
+      sawFailure = true;
+    }
+  }
+  if (sawFailure) return { startupReady: false, startupFailed: true };
+  return { startupReady: false };
+}
+
+async function resolveCodexLogsDir(appPath, explicitDir) {
+  if (explicitDir) return explicitDir;
+  if (!appPath) return null;
+  const plistPath = path.join(appPath, 'Contents', 'Info.plist');
+  if (!fs.existsSync(plistPath)) return null;
+  try {
+    const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plistPath], {
+      timeout: 3000, maxBuffer: 4096
+    });
+    if (stdout.trim() === CODEX_BUNDLE_ID) {
+      return path.join(os.homedir(), 'Library', 'Logs', CODEX_BUNDLE_ID);
+    }
+  } catch { /* Non-macOS or unreadable bundle plist: skip Codex log probe. */ }
+  return null;
+}
 
 function portInUse(port = CDP_PORT) {
   return new Promise(resolve => {
@@ -47,8 +161,22 @@ function startWatcher({ root, settings, log, onLaunch = () => {} }) {
     return JSON.parse(stdout);
   };
 
+  const codexLogsDirPromise = resolveCodexLogsDir(settings.app, settings.startupLogsDir);
+
   const adapter = {
-    snapshot: () => native('snapshot'),
+    async snapshot() {
+      const data = await native('snapshot');
+      const logsDir = await codexLogsDirPromise;
+      if (!logsDir || !Array.isArray(data.apps)) return data;
+      const now = Date.now();
+      return {
+        ...data,
+        apps: data.apps.map(app => {
+          const readiness = inspectCodexStartup(app, { logsDir, now });
+          return readiness ? { ...app, ...readiness } : app;
+        })
+      };
+    },
     quit: (app, stamp) => native('quit', app.pid, app.key, stamp),
     launch: () => native('launch', cdpPort),
     show: (app, stamp, frontmost) => native('show', app.pid, app.key, stamp, frontmost),
@@ -68,7 +196,8 @@ function startWatcher({ root, settings, log, onLaunch = () => {} }) {
     attemptPid: state.attemptPid,
     attemptInputStamp: state.attemptInputStamp,
     pendingHandoff: state.pendingHandoff,
-    allowClientRestart: settings.allowClientRestart
+    allowClientRestart: settings.allowClientRestart,
+    ...(Number.isFinite(settings.windowSettleMs) ? { windowSettleMs: settings.windowSettleMs } : {})
   });
 
   let stopped = false;
@@ -124,4 +253,4 @@ function startWatcher({ root, settings, log, onLaunch = () => {} }) {
   return { stop, exited };
 }
 
-module.exports = { portInUse, readState, startWatcher };
+module.exports = { CODEX_FALLBACK_SETTLE_MS, inspectCodexStartup, portInUse, readState, startWatcher };

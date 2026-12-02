@@ -38,7 +38,7 @@ class StartupController {
 
   // Bridges without window information never report a ready host, so nothing is quit early.
   hostReady(app) {
-    if (!app.finishedLaunching || !(app.windows > 0)) {
+    if (!app.finishedLaunching || !(app.windows > 0) || app.startupReady === false) {
       if (this.windowSeen?.key === app.key) this.windowSeen = null;
       return false;
     }
@@ -123,6 +123,11 @@ class StartupController {
     const age = now - app.launchedAt;
     if (!app.argumentsKnown || app.debugPort !== null) {
       this.seen.add(app.key);
+      return;
+    }
+    if (app.startupFailed === true) {
+      this.seen.add(app.key);
+      await this.adapter.record('skipped-startup-failed', { processKey: app.key });
       return;
     }
     const hasKeyboardClock = Number.isFinite(snapshot.keyboardIdleMs);

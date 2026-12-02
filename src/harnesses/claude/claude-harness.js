@@ -10,7 +10,33 @@
     }
     return lang === 'en' ? fallback : (zhFallback || fallback);
   };
-  const padding = new Map();
+  const LAYOUT_STYLE_ID = 'agent-things-claude-layout';
+  const MOUNTED_ATTR = 'data-agent-things-mounted';
+  const INSET_VAR = '--agent-things-row-inset';
+  const ensureLayoutStyle = () => {
+    if (!document.head || document.getElementById?.(LAYOUT_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = LAYOUT_STYLE_ID;
+    style.textContent = [
+      `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] { position: relative !important; }`,
+      `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] > [data-row-main-button] { padding-inline-start: calc(var(${INSET_VAR}, calc(var(--df-row-px, 2px) + var(--df-row-indent, 0px))) + 28px) !important; }`,
+      `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] > .status-slot-injected { position: absolute; inset-inline-start: var(${INSET_VAR}, calc(var(--df-row-px, 2px) + var(--df-row-indent, 0px))); top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: flex; z-index: 4; }`,
+    ].join('\n');
+    document.head.append(style);
+  };
+  const syncRowLayout = (row, main) => {
+    ensureLayoutStyle();
+    const hasDfRowPx = Boolean(getComputedStyle(row)?.getPropertyValue?.('--df-row-px')?.trim());
+    if (hasDfRowPx) {
+      row.style?.removeProperty?.(INSET_VAR);
+    } else if (!row.style?.getPropertyValue?.(INSET_VAR)) {
+      const wasMounted = row.getAttribute?.(MOUNTED_ATTR) === '1';
+      if (wasMounted) row.removeAttribute?.(MOUNTED_ATTR);
+      const inset = parseFloat(getComputedStyle(main)?.paddingInlineStart) || 0;
+      row.style?.setProperty?.(INSET_VAR, `${inset}px`);
+    }
+    if (row.getAttribute?.(MOUNTED_ATTR) !== '1') row.setAttribute?.(MOUNTED_ATTR, '1');
+  };
   let lastSyncedThemeKey = '';
   const syncClaudeThemeAccent = () => {
     try {
@@ -91,8 +117,8 @@
     send: payload => window.__agentThingsClaudeSend(payload),
     isRowSelected: row => mainButton(row)?.getAttribute('aria-current') === 'page' || ['true', 'open', 'focused'].includes(row.getAttribute('data-selected')),
     unmount(entry) {
-      const previous = padding.get(entry.row);
-      if (previous) { previous.button.style.paddingInlineStart = previous.padding; entry.row.style.position = previous.position; padding.delete(entry.row); }
+      entry.row.removeAttribute?.(MOUNTED_ATTR);
+      entry.row.style?.removeProperty?.(INSET_VAR);
     },
     async locate({ entry, source, analysisMessage, request }) {
       const row = [...document.querySelectorAll('.dframe-sidebar [data-row]')].find(node => identity(node) === `code:${entry.threadId}`);
@@ -118,8 +144,9 @@
     },
     reconcile({ mounted, unmount, attachHost, paint, paintVisibility, openPanel, closePanel, isPanelEntry, getSnapshot }) {
       syncClaudeThemeAccent();
+      ensureLayoutStyle();
       for (const [row, entry] of [...mounted]) {
-        if (!row.isConnected || !entry.host.isConnected || identity(row) !== `code:${entry.threadId}`) unmount(entry);
+        if (!row.isConnected || !entry.host.isConnected || !mainButton(row) || identity(row) !== `code:${entry.threadId}`) unmount(entry);
       }
       for (const row of document.querySelectorAll('.dframe-sidebar .df-session-list [data-row]')) {
         const key = identity(row);
@@ -130,14 +157,17 @@
         const authoritativeTitle = normalizeRowTitleText(getSnapshot?.()?.sessionTitles?.[threadId]);
         const title = authoritativeTitle || extractRowTitle(row, main, getUiText('fallbackThreadTitle', 'Session', '会话'));
         let entry = mounted.get(row);
-        if (entry) { if (entry.title !== title) { entry.title = title; paint(entry); } paintVisibility(entry); continue; }
-        padding.set(row, { button: main, padding: main.style.paddingInlineStart, position: row.style.position });
-        const inset = parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
-        main.style.paddingInlineStart = `${inset + 28}px`;
-        if (getComputedStyle(row).position === 'static') row.style.position = 'relative';
+        if (entry) {
+          syncRowLayout(row, main);
+          if (entry.slot && entry.slot.parentNode !== row) row.append(entry.slot);
+          entry.main = main;
+          if (entry.title !== title) { entry.title = title; paint(entry); }
+          paintVisibility(entry);
+          continue;
+        }
+        syncRowLayout(row, main);
         const slot = document.createElement('span');
         slot.className = 'status-slot-injected';
-        slot.style.cssText = `position:absolute;inset-inline-start:calc(${inset}px + var(--df-row-indent, 0px) * 0.3);top:50%;transform:translateY(-50%);width:24px;height:24px;display:flex;z-index:4;`;
         row.append(slot);
         const { host, button, original } = attachHost(slot, false, null);
         const onEnter = () => { entry.hovered = true; paintVisibility(entry); };
@@ -148,11 +178,16 @@
           event.preventDefault(); event.stopPropagation();
           if (isPanelEntry(entry)) closePanel(); else { closePanel(); openPanel(entry); }
         });
-        entry = { row, key: JSON.stringify(['local', threadId]), threadId, rawHost: 'local', title, slot, host, button, original, hovered: false, ringKey: null, onEnter, onLeave };
+        entry = { row, main, key: JSON.stringify(['local', threadId]), threadId, rawHost: 'local', title, slot, host, button, original, hovered: false, ringKey: null, onEnter, onLeave };
         mounted.set(row, entry); paint(entry);
       }
     },
-    dispose() { window.removeEventListener?.('storage', syncClaudeThemeAccent); window.removeEventListener?.('focus', syncClaudeThemeAccent); delete window.__sessionStatusHarness; },
+    dispose() {
+      document.getElementById?.(LAYOUT_STYLE_ID)?.remove?.();
+      window.removeEventListener?.('storage', syncClaudeThemeAccent);
+      window.removeEventListener?.('focus', syncClaudeThemeAccent);
+      delete window.__sessionStatusHarness;
+    },
   };
   window.addEventListener?.('storage', syncClaudeThemeAccent);
   window.addEventListener?.('focus', syncClaudeThemeAccent);

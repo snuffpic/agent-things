@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "session-progress",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "记录并读取每个会话的进度清单：事项、完成比例与备注；右侧工作台有“进度”卡片，会话列表里有进度的会话前显示小圆环，点开可看精简卡片；输入 /things 在会话里查看，点“更新进度”由后台模型整理事项。",
   "author": {
     "name": "snuffpic"

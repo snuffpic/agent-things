@@ -606,3 +606,40 @@ test('a draining app without windows is never asked again', async () => {
   assert.deepEqual(calls, ['quit']);
   assert.ok(!events.includes('quit-retried'));
 });
+
+// Newer ChatGPT.app (com.openai.codex) reveals a startupScreen window while
+// runMainAppStartup() is still awaiting app-server / SQLite initialization.
+test('a visible startup screen waits until startupReady clears before starting the settle timer', async () => {
+  const context = harness([
+    snapshot([]),
+    snapshot([app({ startupReady: false })], { inputIdleMs: 30000, keyboardIdleMs: 30000 }),
+    snapshot([app({ startupReady: false })], { inputIdleMs: 30000, keyboardIdleMs: 30000 }),
+    snapshot([app({ startupReady: true })], { inputIdleMs: 30000, keyboardIdleMs: 30000 }),
+    snapshot([app({ startupReady: true })], { inputIdleMs: 30000, keyboardIdleMs: 30000 }),
+    snapshot([], { frontmostPid: 1 }),
+    snapshot([], { frontmostPid: 1 }),
+    snapshot([app({ key: 'debug', pid: 43, debugPort: 39222 })], { frontmostPid: 1 })
+  ], { windowSettleMs: 1000 });
+  await context.controller.tick();
+  await context.controller.tick();
+  context.clock.now += 5000;
+  await context.controller.tick();
+  assert.deepEqual(context.calls, [], 'still waiting while startupReady is false');
+  assert.equal(context.events.at(-1), 'waiting-startup');
+  await context.controller.tick();
+  assert.deepEqual(context.calls, [], 'settle timer starts only after startupReady becomes true');
+  context.clock.now += 1000;
+  await context.controller.tick();
+  assert.deepEqual(context.calls, ['quit', 'launch', 'show']);
+  assert.equal(context.events.at(-1), 'reopened');
+});
+
+test('a process whose bootstrap already failed is skipped without quitting', async () => {
+  const { calls, events, controller } = await baselined([
+    snapshot([app({ startupReady: false, startupFailed: true })])
+  ]);
+  assert.deepEqual(calls, []);
+  assert.equal(events.at(-1), 'skipped-startup-failed');
+  assert.equal(controller.pendingLaunch, false);
+  assert.equal(controller.seen.has('new'), true);
+});

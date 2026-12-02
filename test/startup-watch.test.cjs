@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { startWatcher } = require('../src/startup/watch.cjs');
+const { CODEX_FALLBACK_SETTLE_MS, inspectCodexStartup, startWatcher } = require('../src/startup/watch.cjs');
 test('native application launch wakes the scanner without restarting an existing client', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-wake-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -133,4 +133,153 @@ if (mode === 'watch') {
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   assert.equal(state.event, 'reopened');
   assert.equal(fs.existsSync(path.join(root, 'state.json')), false);
+});
+
+test('inspectCodexStartup tracks ChatGPT startup log completion, failure, stale PIDs and fallback', t => {
+  const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-startup-logs-'));
+  t.after(() => fs.rmSync(logsDir, { recursive: true, force: true }));
+  const launchedAt = Date.UTC(2026, 11, 1, 23, 59, 58);
+  const nextDayNow = Date.UTC(2026, 11, 2, 0, 0, 2);
+  const candidate = {
+    pid: 12215, key: `12215:${launchedAt}`, launchedAt,
+    finishedLaunching: true, windows: 1, argumentsKnown: true, debugPort: null,
+  };
+
+  // Already has debug port or no window -> probe stays out of the way.
+  assert.equal(inspectCodexStartup({ ...candidate, debugPort: 39222 }, { logsDir, now: nextDayNow }), null);
+  assert.equal(inspectCodexStartup({ ...candidate, windows: 0 }, { logsDir, now: nextDayNow }), null);
+
+  // Without any log file yet: hold until conservative fallback window elapses, then allow.
+  assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: launchedAt + 2000 }), { startupReady: false });
+  assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: launchedAt + CODEX_FALLBACK_SETTLE_MS }), { startupReady: true });
+
+  // Stale log from an earlier process that reused the same PID must be ignored.
+  const staleDir = path.join(logsDir, '2026', '12', '01');
+  fs.mkdirSync(staleDir, { recursive: true });
+  const staleLog = path.join(staleDir, 'codex-desktop-old-12215-t0-i1-100000-0.log');
+  fs.writeFileSync(staleLog, '2026-12-01T10:00:05.000Z info [startup] Host startup critical-path phases completed\n');
+  const staleTime = new Date(launchedAt - 60000);
+  fs.utimesSync(staleLog, staleTime, staleTime);
+  assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: launchedAt + 2000 }), { startupReady: false });
+
+  // Active log created across UTC midnight before critical-path completion holds the handoff.
+  const activeDir = path.join(logsDir, '2026', '12', '02');
+  fs.mkdirSync(activeDir, { recursive: true });
+  const activeLog = path.join(activeDir, 'codex-desktop-cur-12215-t0-i1-000001-0.log');
+  fs.writeFileSync(activeLog, '2026-12-02T00:00:01.000Z info [window-manager] window ready-to-show appearance=primary\n');
+  const freshTime = new Date(nextDayNow);
+  fs.utimesSync(activeLog, freshTime, freshTime);
+  assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: nextDayNow }), { startupReady: false });
+
+  // Bootstrap failure marker marks startupFailed so controller stops touching the process.
+  fs.appendFileSync(activeLog, '2026-12-02T00:00:02.000Z error Desktop bootstrap failed to start the main app\n');
+  fs.utimesSync(activeLog, freshTime, freshTime);
+  assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: nextDayNow }), { startupReady: false, startupFailed: true });
+
+  // Critical-path completion marker unlocks the handoff immediately.
+  fs.writeFileSync(activeLog, '2026-12-02T00:00:03.000Z info [startup] [3.100] Host startup critical-path phases completed\n');
+  fs.utimesSync(activeLog, freshTime, freshTime);
+  assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: nextDayNow }), { startupReady: true });
+});
+
+test('startWatcher waits for ChatGPT startup log completion before sending quit', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-codex-ready-'));
+  const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-codex-logs-'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(logsDir, { recursive: true, force: true });
+  });
+  const launchedAt = Date.now();
+  const pid = 4242;
+  const nowDate = new Date(launchedAt);
+  const dayDir = path.join(
+    logsDir,
+    String(nowDate.getUTCFullYear()),
+    String(nowDate.getUTCMonth() + 1).padStart(2, '0'),
+    String(nowDate.getUTCDate()).padStart(2, '0'),
+  );
+  fs.mkdirSync(dayDir, { recursive: true });
+  const logFile = path.join(dayDir, `codex-desktop-test-${pid}-t0-i1-000001-0.log`);
+  fs.writeFileSync(logFile, 'info [window-manager] window ready-to-show appearance=primary\n');
+
+  const phaseFile = path.join(root, 'phase.json');
+  fs.writeFileSync(phaseFile, JSON.stringify({ step: 'baseline' }));
+  const bridge = path.join(root, 'bridge');
+  fs.writeFileSync(bridge, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const root = __dirname, phaseFile = path.join(root, 'phase.json');
+const mode = process.argv[2];
+const emit = data => console.log(JSON.stringify(data));
+if (mode === 'watch') {
+  emit({ event: 'watching' });
+  const waitBaseline = setInterval(() => {
+    if (!fs.existsSync(path.join(root, 'baselined'))) return;
+    clearInterval(waitBaseline);
+    fs.writeFileSync(phaseFile, JSON.stringify({ step: 'running' }));
+    emit({ event: 'NSWorkspaceDidLaunchApplicationNotification', pid: ${pid} });
+  }, 40);
+  setInterval(() => {}, 1000);
+} else if (mode === 'snapshot') {
+  const { step } = JSON.parse(fs.readFileSync(phaseFile, 'utf8'));
+  if (step === 'baseline') fs.writeFileSync(path.join(root, 'baselined'), '1');
+  const apps = step === 'running' ? [{
+    key: '${pid}:${launchedAt}', pid: ${pid}, launchedAt: ${launchedAt},
+    finishedLaunching: true, windows: 1, argumentsKnown: true, debugPort: null
+  }] : step === 'reopened' ? [{
+    key: '4343:${launchedAt + 1000}', pid: 4343, launchedAt: ${launchedAt + 1000},
+    finishedLaunching: true, windows: 1, argumentsKnown: true, debugPort: 39222
+  }] : [];
+  emit({ apps, frontmostPid: step === 'running' ? ${pid} : 1, inputIdleMs: 60000, keyboardIdleMs: 60000, inputStamp: 11 });
+} else if (mode === 'quit') {
+  fs.appendFileSync(path.join(root, 'quits.log'), String(Date.now()) + '\\n');
+  fs.writeFileSync(phaseFile, JSON.stringify({ step: 'exited' }));
+  emit({ accepted: true });
+} else if (mode === 'launch') {
+  fs.writeFileSync(phaseFile, JSON.stringify({ step: 'reopened' }));
+  emit({ launched: true, key: '4343:${launchedAt + 1000}', pid: 4343 });
+} else if (mode === 'show') {
+  emit({ shown: true });
+} else {
+  throw Error('Unexpected bridge operation: ' + mode);
+}
+`, { mode: 0o700 });
+
+  let readyMarkedAt = 0;
+  let resolveReopened;
+  const reopened = new Promise(resolve => { resolveReopened = resolve; });
+  const events = [];
+  const watcher = startWatcher({
+    root,
+    settings: {
+      app: '/fixture-chatgpt.app',
+      port: 49222,
+      allowClientRestart: true,
+      startupLogsDir: logsDir,
+      windowSettleMs: 100,
+    },
+    log: message => {
+      events.push(message);
+      if (message.startsWith('startup: waiting-startup ') && readyMarkedAt === 0) {
+        setTimeout(() => {
+          readyMarkedAt = Date.now();
+          fs.appendFileSync(logFile, 'info [startup] [2.000] Host startup critical-path phases completed\n');
+        }, 450);
+      }
+      if (message.startsWith('startup: reopened ')) resolveReopened();
+    },
+  });
+  t.after(() => watcher.stop());
+
+  await Promise.race([reopened, new Promise((_, reject) => {
+    const timer = setTimeout(() => reject(new Error('Watcher did not reopen after startup completion')), 5000);
+    timer.unref();
+  })]);
+  watcher.stop();
+  await watcher.exited;
+
+  const quits = fs.readFileSync(path.join(root, 'quits.log'), 'utf8').trim().split('\n').map(Number);
+  assert.equal(quits.length, 1);
+  assert.ok(readyMarkedAt > 0, 'expected waiting-startup before marking ready');
+  assert.ok(quits[0] >= readyMarkedAt, `quit (${quits[0]}) must happen after startup completion marker (${readyMarkedAt})`);
+  assert.ok(events.some(line => line.startsWith('startup: waiting-startup ')));
 });

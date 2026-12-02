@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1 (2026-12-02)
+
+- **ChatGPT (`com.openai.codex`) cold-start modal error fix**: Updated the macOS startup watcher (`src/startup/controller.cjs`, `src/startup/watch.cjs`) to wait for `com.openai.codex` startup critical-path completion markers in its per-PID launch log (with a 7 s conservative fallback when logs are absent and automatic skip on bootstrap failure) before sending `terminate()`, eliminating the "ChatGPT failed to start / RPC session was shut down by disposing the main stub" dialog on first launch.
+- **Claude sidebar unread-row ring alignment fix**: Replaced static one-shot inline `paddingInlineStart` writes in `src/harnesses/claude/claude-harness.js` with declarative CSS rules driven by Claude's live `--df-row-px` and `--df-row-indent` variables (`data-agent-things-mounted="1"`), keeping ring-to-title spacing aligned across unread blue-dot transitions, `<button>`/`<a>` swaps, multi-level nesting, and inline rename mode.
+
+---
+
+- **修复新版 `ChatGPT.app` 首次启动弹窗报错**：优化 macOS 启动守卫（`src/startup/controller.cjs`、`src/startup/watch.cjs`），动态识别 `com.openai.codex` 并在发送退出重启前只读等待对应 PID 启动日志写入关键路径完成标记（无日志时按 7 秒保守窗口降级、启动已失败时自动跳过），彻底解决首次冷启动触发 `ChatGPT failed to start / RPC session was shut down by disposing the main stub` 阻塞弹窗的问题。
+- **修复 Claude 侧栏未读蓝点行圆环错位重叠**：将 `src/harnesses/claude/claude-harness.js` 中的一次性静态内联 `paddingInlineStart` 改为基于 Claude 原生动态变量 `--df-row-px` + `--df-row-indent` 的声明式 CSS 规则，免疫未读蓝点切换、`<button>`/`<a>` 主按钮重建与多层嵌套缩进变化导致的圆环压字错位，并在行内重命名编辑态自动卸载避让。
+
 ## 1.4.0 (2026-12-01)
 
 - **Cross-host transcript dehydration**: Added prefix-invariant Claude dehydration (retaining only the initial compact summary, replacing mid-session duplicate summaries, dropping pure interim subagent blurbs, and bounding message lengths), idempotent long Markdown table folding in shared `analysis-history.cjs`, and unified message length caps in Antigravity and DeepSeek Harness—cutting long-session analysis payload and latency dramatically without invalidating incremental checkpoints.

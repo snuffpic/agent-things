@@ -378,6 +378,123 @@ test('claude-harness reconcile prefers snapshot.sessionTitles over noisy DOM tit
   assert.equal(mounted.get(row).title, '桌面代理交接');
 });
 
+test('claude-harness reconcile uses declarative CSS layout that survives main-button swaps and indent changes', () => {
+  const vm = require('node:vm');
+  const harnessCode = fs.readFileSync(path.join(__dirname, '../src/harnesses/claude/claude-harness.js'), 'utf8');
+  const styleNodes = new Map();
+  const makeStyleBag = () => {
+    const props = new Map();
+    return {
+      paddingInlineStart: '',
+      position: '',
+      setProperty: (k, v) => props.set(k, v),
+      getPropertyValue: k => props.get(k) || '',
+      removeProperty: k => props.delete(k),
+      _props: props,
+    };
+  };
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      isConnected: true,
+      parentNode: null,
+      children: [],
+      style: makeStyleBag(),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: k => attrs.delete(k),
+      append: child => { child.parentNode = el; el.children.push(child); },
+      remove: () => { if (el.id) styleNodes.delete(el.id); el.isConnected = false; },
+      addEventListener: () => {},
+    };
+    return el;
+  };
+  let activeMain = makeEl('button');
+  activeMain.closest = () => row;
+  const row = makeEl('div');
+  row.closest = selector => (selector === '[data-row-key]' ? { getAttribute: () => 'code:local_unread' } : selector === '[data-row]' ? row : null);
+  row.querySelectorAll = selector => (selector === '[data-row-main-button]' && activeMain ? [activeMain] : []);
+  row.querySelector = () => ({ innerText: '审计台账更新', textContent: '审计台账更新', getAttribute: () => null });
+
+  const head = makeEl('head');
+  head.append = node => { if (node.id) styleNodes.set(node.id, node); head.children.push(node); };
+  const fakeWindow = { addEventListener: () => {}, removeEventListener: () => {}, location: { pathname: '/' } };
+  const fakeDoc = {
+    head,
+    documentElement: { dataset: {}, style: makeStyleBag() },
+    getElementById: id => styleNodes.get(id) || null,
+    querySelectorAll: selector => (selector === '.dframe-sidebar .df-session-list [data-row]' ? [row] : []),
+    createElement: tag => makeEl(tag),
+  };
+  let hasDfVars = true;
+  const ctx = {
+    window: fakeWindow,
+    document: fakeDoc,
+    globalThis: fakeWindow,
+    getComputedStyle: node => ({
+      paddingInlineStart: node === activeMain ? '22px' : '0px',
+      position: 'static',
+      getPropertyValue: name => (hasDfVars && name === '--df-row-px' ? '2px' : ''),
+    }),
+    setInterval: () => 0,
+    clearInterval: () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(harnessCode, ctx);
+
+  const mounted = new Map();
+  const unmounted = [];
+  const harness = fakeWindow.__sessionStatusHarness;
+  const runReconcile = () => harness.reconcile({
+    mounted,
+    unmount: entry => { harness.unmount(entry); mounted.delete(entry.row); unmounted.push(entry); },
+    attachHost: () => ({ host: { isConnected: true }, button: { addEventListener: () => {} }, original: {} }),
+    paint: () => {},
+    paintVisibility: () => {},
+    openPanel: () => {},
+    closePanel: () => {},
+    isPanelEntry: () => false,
+    getSnapshot: () => ({ sessionTitles: { local_unread: '审计台账更新' } }),
+  });
+
+  runReconcile();
+  const injectedStyle = styleNodes.get('agent-things-claude-layout');
+  assert.ok(injectedStyle, 'expected declarative layout style element');
+  assert.match(injectedStyle.textContent, /var\(--df-row-px, 2px\) \+ var\(--df-row-indent, 0px\)\)\) \+ 28px\) !important/);
+  assert.doesNotMatch(injectedStyle.textContent, /\* 0\.3/);
+  assert.equal(row.getAttribute('data-agent-things-mounted'), '1');
+  assert.equal(activeMain.style.paddingInlineStart, '', 'must not hardcode static inline padding on main button');
+  assert.equal(row.style.getPropertyValue('--agent-things-row-inset'), '', 'live CSS vars need no static fallback inset');
+
+  // Simulate React swapping <button data-row-main-button> -> <a data-row-main-button> (e.g. unread / route transition)
+  const replacedMain = makeEl('a');
+  replacedMain.closest = () => row;
+  activeMain = replacedMain;
+  runReconcile();
+  assert.equal(mounted.get(row).main, replacedMain);
+  assert.equal(row.getAttribute('data-agent-things-mounted'), '1');
+  assert.equal(replacedMain.style.paddingInlineStart, '');
+
+  // Simulate entering inline rename mode where [data-row-main-button] temporarily disappears
+  activeMain = null;
+  runReconcile();
+  assert.equal(mounted.size, 0);
+  assert.equal(unmounted.length, 1);
+  assert.equal(row.getAttribute('data-agent-things-mounted'), null);
+
+  // Fallback when --df-row-px is absent measures native padding once into --agent-things-row-inset
+  hasDfVars = false;
+  activeMain = replacedMain;
+  runReconcile();
+  assert.equal(row.getAttribute('data-agent-things-mounted'), '1');
+  assert.equal(row.style.getPropertyValue('--agent-things-row-inset'), '22px');
+
+  // Dispose removes injected layout stylesheet cleanly
+  harness.dispose();
+  assert.equal(styleNodes.has('agent-things-claude-layout'), false);
+});
+
 test('ClaudeService syncSnapshot includes clean local sessionTitles mapping', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-titles-test-'));
   try {

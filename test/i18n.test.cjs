@@ -324,17 +324,20 @@ test('English analysis prompt/schema/instructions and summary character limits b
   assert.equal(merged.completedTasks, 1);
   assert.ok(merged.basis.includes('Completed 1/1 tasks'));
 
-  assert.throws(() => mergeAnalysis(null, {
+  // 超长短总结截断而非拒收：英文按 60 宽，中文按 40 宽（汉字占 2）
+  const longEn = mergeAnalysis(null, {
     summary: 'Valid summary.',
     tasks: [{ knownTaskId: null, title: 'Too long', summary: 'x'.repeat(61), status: 'todo', evidenceRefs: ['e1'] }],
     removedTaskIds: [],
-  }, ['e1'], { lang: 'en' }), /expected 1 to 60 chars/);
+  }, ['e1'], { lang: 'en' });
+  assert.equal(longEn.tasks[0].summary, 'x'.repeat(59) + '…');
 
-  assert.throws(() => mergeAnalysis(null, {
+  const longZh = mergeAnalysis(null, {
     summary: '总结',
     tasks: [{ knownTaskId: null, title: '太长', summary: '字'.repeat(21), status: 'todo', evidenceRefs: ['e1'] }],
     removedTaskIds: [],
-  }, ['e1'], { lang: 'zh' }), /要求为1至20个字符/);
+  }, ['e1'], { lang: 'zh' });
+  assert.equal(longZh.tasks[0].summary, '字'.repeat(19) + '…');
 
   // AnalysisService forwards English assets under lang='en'
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-en-'));

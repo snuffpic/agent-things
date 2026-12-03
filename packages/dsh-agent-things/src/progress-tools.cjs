@@ -15,10 +15,9 @@ function getTools(lang = readConfiguredLang()) {
       title: { type: 'string' },
       summary: {
         type: 'string',
-        maxLength: en ? 60 : 20,
         description: en
-          ? 'Short list label, max 60 chars. Summarize task action and object concisely in English.'
-          : '列表短总结，最多20个字符，中文、英文、数字与标点均计数。概括任务动作和对象。',
+          ? 'Short list label, about 60 characters. Summarize task action and object concisely in English; longer text is truncated.'
+          : '列表短总结，约20个汉字（英文、数字与半角标点按半个字计）。概括任务动作和对象，超出部分自动截断。',
       },
       status: { type: 'string', enum: ['todo', 'in_progress', 'blocked', 'needs_verification', 'done'] },
       evidenceRefs: { type: 'array', items: { type: 'string' } },
@@ -65,8 +64,8 @@ function getTools(lang = readConfiguredLang()) {
     {
       name: 'update_session_tasks',
       description: en
-        ? 'Create or incrementally update the task list. Use expected_revision=0 and knownTaskId=null on initial creation; keep each task summary <= 60 chars. Otherwise read revision first and submit additions or changes while preserving other tasks.'
-        : '首次创建或增量更新任务清单。首次 expected_revision=0、新任务 knownTaskId=null；每项任务 summary 最多20个字符。已有记录先读取版本，提交新增或变化项，保留其余任务。',
+        ? 'Create or incrementally update the task list. Use expected_revision=0 and knownTaskId=null on initial creation; keep each task summary short (about 60 chars; longer text is truncated). Otherwise read revision first and submit additions or changes while preserving other tasks.'
+        : '首次创建或增量更新任务清单。首次 expected_revision=0、新任务 knownTaskId=null；每项任务 summary 约20个汉字，超出自动截断。已有记录先读取版本，提交新增或变化项，保留其余任务。',
       inputSchema: {
         type: 'object',
         properties: { ...identity, summary: { type: 'string', maxLength: 4000 }, tasks: { type: 'array', items: taskSchema }, removedTaskIds: { type: 'array', items: { type: 'string' } } },

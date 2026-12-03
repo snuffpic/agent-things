@@ -424,7 +424,11 @@ class ManualStatusStore {
         }
         return { ...change, evidenceRefs };
       });
-      const ledger = mergeAnalysis(analysis?.ledger, { ...delta, tasks }, Object.keys(sources), { lang });
+      let ledger;
+      // 账本校验失败是调用方参数的问题：带上 INVALID_ARGUMENT，原因才能原样传到调用方，
+      // 而不是被当成未知异常、报成连接不可用。
+      try { ledger = mergeAnalysis(analysis?.ledger, { ...delta, tasks }, Object.keys(sources), { lang }); }
+      catch (error) { throw error?.code ? error : progressError('INVALID_ARGUMENT', error.message, false, lang); }
       this.beginAnalysis(key, null);
       return this.finishAnalysis(key, sequence, { ledger, sources, checkpoint: analysis?.checkpoint,
         boundary: null, projectGit: projectGit || analysis?.projectGit });

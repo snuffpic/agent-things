@@ -14,6 +14,7 @@ const messages = {
     SERVICE_STOPPING: '后台正在停止，请稍后重试',
     REQUEST_CANCELLED: '请求已取消',
     PROTOCOL_MISMATCH: '插件版本已更新，请重新连接宿主 MCP',
+    INTERNAL_ERROR: '后台服务处理出错，请重试；反复出现请查看后台日志',
   },
   en: {
     INVALID_ARGUMENT: 'Invalid request arguments',
@@ -27,10 +28,12 @@ const messages = {
     SERVICE_STOPPING: 'Background service is shutting down, please retry shortly',
     REQUEST_CANCELLED: 'Request cancelled',
     PROTOCOL_MISMATCH: 'Plugin updated; please reconnect the host MCP server',
+    INTERNAL_ERROR: 'The background service hit an error; please retry, and check the service log if it keeps happening',
   },
 };
 
-const retry = new Set(['REQUEST_TIMEOUT', 'HOST_UNAVAILABLE', 'ANALYSIS_FAILED', 'SERVICE_STOPPING']);
+const CONNECTION_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ENOTFOUND', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']);
+const retry = new Set(['REQUEST_TIMEOUT', 'HOST_UNAVAILABLE', 'ANALYSIS_FAILED', 'SERVICE_STOPPING', 'INTERNAL_ERROR']);
 
 function getMessage(code, lang = readConfiguredLang()) {
   const dict = messages[lang === 'en' ? 'en' : 'zh'];
@@ -46,7 +49,9 @@ function errorDetails(error, fallback = 'HOST_UNAVAILABLE', lang = readConfigure
   const dict = messages[lang === 'en' ? 'en' : 'zh'];
   const code = Object.hasOwn(dict, error?.code) ? error.code
     : ['APP_SERVER_TIMEOUT', 'ETIMEDOUT', 'TimeoutError'].includes(error?.code || error?.name) ? 'REQUEST_TIMEOUT'
-    : error?.name === 'AbortError' ? 'REQUEST_CANCELLED' : fallback;
+    : error?.name === 'AbortError' ? 'REQUEST_CANCELLED'
+    // 只有真连不上宿主时才报连接不可用
+    : CONNECTION_CODES.has(error?.code) || CONNECTION_CODES.has(error?.cause?.code) ? 'HOST_UNAVAILABLE' : fallback;
   // Unclassified errors may contain host responses, user text or credentials.
   return { code, message: Object.hasOwn(dict, error?.code) ? error.message : dict[code], retryable: retry.has(code) };
 }

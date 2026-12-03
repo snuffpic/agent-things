@@ -192,7 +192,7 @@ async function startProgressHttp({ port, stateFile, handle, brainDir }) {
     res.once('close', disconnected);
     const dispatch = async body => {
       try { const reply = await handle(req.method, url.pathname, body, { signal: controller.signal }); if (!res.destroyed) send(200, reply); }
-      catch (error) { const errorInfo = errorDetails(error, 'HOST_UNAVAILABLE', activeLang()); send(errorInfo.code === 'REVISION_CONFLICT' ? 409 : 400, { error: error.message, errorInfo }); }
+      catch (error) { const errorInfo = errorDetails(error, 'INTERNAL_ERROR', activeLang()); send(errorInfo.code === 'REVISION_CONFLICT' ? 409 : 400, { error: error.message, errorInfo }); }
       finally { res.removeListener('close', disconnected); }
     };
 

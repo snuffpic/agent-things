@@ -151,20 +151,24 @@ test('short summaries merge without losing full titles, completed tasks or legac
   assert.equal(result.tasks[0].summary, '完成界面验收');
   assert.equal(result.tasks[0].title, previous.tasks[0].title);
   assert.equal(result.tasks[1].id, 'done');
-  assert.throws(() => mergeAnalysis(previous, { summary: '', tasks: [{ ...change, summary: '字'.repeat(21) }], removedTaskIds: [] }, ['a2']), /短总结/);
+  assert.equal(mergeAnalysis(previous, { summary: '', tasks: [{ ...change, summary: '字'.repeat(21) }], removedTaskIds: [] }, ['a2']).tasks[0].summary, '字'.repeat(19) + '…');
   const { summary, ...legacy } = change;
   assert.equal(mergeAnalysis(previous, { summary: '', tasks: [legacy], removedTaskIds: [] }, ['a2']).tasks[0].summary, '验收界面');
 });
 
-test('summary validation identifies the task and reports the character count and limit', () => {
+test('short summaries are measured by display width and truncated instead of rejected', () => {
   const { mergeAnalysis } = require('../src/analysis-ledger.cjs');
   const task = { knownTaskId: null, title: '第一项', summary: '短总结', status: 'todo', evidenceRefs: ['u1'] };
-  assert.throws(() => mergeAnalysis(null, { summary: '目标', tasks: [task, { ...task, title: '第二项', summary: '字'.repeat(21) }], removedTaskIds: [] }, ['u1']), error => {
-    assert.match(error.message, /第 2 项任务“第二项”/);
-    assert.match(error.message, /当前 21 个字符/);
-    assert.match(error.message, /1至20个字符/);
-    return true;
-  });
+  const run = summary => mergeAnalysis(null, { summary: '目标', tasks: [{ ...task, summary }], removedTaskIds: [] }, ['u1'], { lang: 'zh' }).tasks[0].summary;
+  // 21 个半角字符只占 21 宽，中文模式下不截断（2026-12-03：'Pushed main to GitHub' 曾被拒收）
+  assert.equal(run('Pushed main to GitHub'), 'Pushed main to GitHub');
+  assert.equal(run('字'.repeat(20)), '字'.repeat(20));
+  assert.equal(run('推送 main 到 GitHub 并核对远端与本地一致'), '推送 main 到 GitHub 并核对远端与本地一致', '恰好 40 宽不截断');
+  assert.equal(run('推送 main 到 GitHub 并核对远端与本地完全一致'), '推送 main 到 GitHub 并核对远端与本地完…');
+  // 空白视同未提供；非字符串仍然报错，并指出是第几项
+  assert.equal(run('   '), undefined);
+  assert.throws(() => mergeAnalysis(null, { summary: '目标', tasks: [task, { ...task, title: '第二项', summary: 42 }], removedTaskIds: [] }, ['u1'], { lang: 'zh' }),
+    /第 2 项任务“第二项”的短总结无效/);
 });
 
 test('Claude leading machine envelopes are stripped while quoted examples remain data', () => {

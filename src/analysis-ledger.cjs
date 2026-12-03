@@ -3,6 +3,22 @@ const crypto = require('node:crypto');
 const { readConfiguredLang, getUi } = require('./i18n.cjs');
 
 const STATES = new Set(['todo', 'in_progress', 'blocked', 'needs_verification', 'done']);
+// 短总结按显示宽度计：汉字、全角符号与表情占 2，英文、数字与半角标点占 1。
+// 中文上限 40（约 20 个汉字或 40 个英文字符），英文上限 60。超出时截断并补省略号，不拒收。
+const isWide = ch => /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}/u.test(ch);
+const displayWidth = text => [...text].reduce((sum, ch) => sum + (isWide(ch) ? 2 : 1), 0);
+function fitTaskSummary(text, limit) {
+  const trimmed = text.trim().replace(/\s+/g, ' ');
+  if (displayWidth(trimmed) <= limit) return trimmed;
+  let out = '', width = 0;
+  for (const ch of trimmed) {
+    const w = isWide(ch) ? 2 : 1;
+    if (width + w > limit - 1) break;
+    out += ch; width += w;
+  }
+  return out.trimEnd() + '…';
+}
+
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
@@ -27,7 +43,7 @@ function summarizeTasks(ledger, { lang = readConfiguredLang() } = {}) {
 
 function mergeAnalysis(previous, output, allowedRefs, { lang = readConfiguredLang(), maxTaskSummaryLength } = {}) {
   const en = lang === 'en';
-  const maxSummaryLen = Number.isInteger(maxTaskSummaryLength) ? maxTaskSummaryLength : (en ? 60 : 20);
+  const maxSummaryWidth = Number.isInteger(maxTaskSummaryLength) ? maxTaskSummaryLength : (en ? 60 : 40);
   const keys = ['summary', 'tasks', 'removedTaskIds', ...(Object.hasOwn(output || {}, 'gitPush') ? ['gitPush'] : [])];
   if (!exactKeys(output, keys) || typeof output.summary !== 'string' || !Array.isArray(output.tasks) || !Array.isArray(output.removedTaskIds)) {
     throw new Error(en ? 'Invalid analysis result format' : '分析结果格式无效');
@@ -59,18 +75,19 @@ function mergeAnalysis(previous, output, allowedRefs, { lang = readConfiguredLan
         task.evidenceRefs.some(ref => typeof ref !== 'string' || !refs.has(ref))) {
       throw new Error(en ? 'Invalid task entry or evidenceRefs' : '任务结果或证据无效');
     }
-    if (Object.hasOwn(task, 'summary') && (typeof task.summary !== 'string' || !task.summary.trim() || [...task.summary].length > maxSummaryLen)) {
-      const length = typeof task.summary === 'string' ? [...task.summary].length : 0;
+    if (Object.hasOwn(task, 'summary') && typeof task.summary !== 'string') {
       throw new Error(en
-        ? `Invalid short summary for task #${index + 1} "${task.title}": got ${length} chars, expected 1 to ${maxSummaryLen} chars. Please shorten this task summary.`
-        : `第 ${index + 1} 项任务“${task.title}”的短总结无效：当前 ${length} 个字符，要求为1至${maxSummaryLen}个字符，请修改该项 summary`);
+        ? `Invalid short summary for task #${index + 1} "${task.title}": summary must be a string.`
+        : `第 ${index + 1} 项任务“${task.title}”的短总结无效：summary 必须是文字`);
     }
     if (task.knownTaskId !== null && (!known.has(task.knownTaskId) || seen.has(task.knownTaskId) || removed.has(task.knownTaskId))) {
       throw new Error(en ? 'Conflicting task identifier' : '任务标识冲突');
     }
     const id = task.knownTaskId ?? crypto.randomUUID();
     seen.add(id);
-    const summary = task.summary ?? (known.get(id)?.title === task.title ? known.get(id).summary : undefined);
+    // 空白短总结视同未提供，沿用原来的；超长的截断到上限。
+    const given = typeof task.summary === 'string' && task.summary.trim() ? fitTaskSummary(task.summary, maxSummaryWidth) : undefined;
+    const summary = given ?? (known.get(id)?.title === task.title ? known.get(id).summary : undefined);
     changes.push({ id, title: task.title, ...(summary ? { summary } : {}), status: task.status, evidenceRefs: [...new Set(task.evidenceRefs)] });
   }
   const result = new Map([...known].filter(([id]) => !removed.has(id)));
@@ -79,4 +96,4 @@ function mergeAnalysis(previous, output, allowedRefs, { lang = readConfiguredLan
   return { ...ledger, ...summarizeTasks(ledger, { lang }) };
 }
 
-module.exports = { mergeAnalysis, summarizeTasks };
+module.exports = { fitTaskSummary, displayWidth, mergeAnalysis, summarizeTasks };

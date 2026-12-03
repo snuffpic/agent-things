@@ -44,7 +44,7 @@ Parameter rules for `update_session_tasks`:
 - Initial creation: `expected_revision: 0`. If updating an existing record or after `cleared: true`, pass the latest `revision` just read.
 - New tasks use `knownTaskId: null`; existing tasks reuse their `id` as `knownTaskId`.
 - Store the complete task name in `title` (in natural English when configured for English).
-- Set each task's `summary` to a concise action + object label of **at most 60 characters**. Detailed context belongs in `title`, `source`, and session text.
+- Set each task's `summary` to a concise action + object label of about 60 characters; longer text is truncated automatically. Detailed context belongs in `title`, `source`, and session text.
 - Set the top-level `summary` in natural English describing the current goal and remaining work.
 - Set `status` to one of: `todo`, `in_progress`, `blocked`, `needs_verification`, or `done`.
 - Only submit new or changed tasks in `tasks`; the service preserves untouched tasks (including done items).
@@ -52,7 +52,7 @@ Parameter rules for `update_session_tasks`:
 - Attach `source` when available (`locator`: a verbatim continuous 10–240 char snippet from a user prompt or final reply, optionally with `turnId` and `itemId`). The service verifies it so the UI shows "View source". Existing refs can reuse `evidenceRefs`.
 - Pass `project_path` when the project path is known.
 
-On `REVISION_CONFLICT`, re-read the ledger, reconcile changes, and retry. If a `summary` exceeds the limit, shorten that task's summary per the error message and retry. On read or service errors, report the exact failure while preserving the last successful result.
+On `REVISION_CONFLICT`, re-read the ledger, reconcile changes, and retry. On read or service errors, report the exact failure while preserving the last successful result.
 
 Example initial creation:
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.3 (2026-12-03)
+
+- **Task short summaries are truncated instead of rejected**: `update_session_tasks` and analysis merges in `src/analysis-ledger.cjs` now measure each task `summary` by display width (Han characters, full-width symbols and emoji count 2; Latin letters, digits and half-width punctuation count 1) with a limit of 40 in Chinese (about 20 Han characters or 40 Latin characters) and 60 in English. Longer text is truncated with an ellipsis, a blank summary keeps the previous one, and the tool schema no longer declares a hard `maxLength`.
+- **Validation errors are reported as they are**: Ledger validation failures on the manual write path now carry `INVALID_ARGUMENT`, so the real reason reaches the caller. Unclassified service errors report a new `INTERNAL_ERROR` without exposing raw text, and `HOST_UNAVAILABLE` ("Host connection unavailable") is kept for real connection failures such as `ECONNREFUSED`. Previously a 21-character summary surfaced as "Host connection unavailable; check plugin status".
+
+---
+
+- **任务短总结超长时自动截断，不再拒收**：`src/analysis-ledger.cjs` 对 `update_session_tasks` 与分析合并中的任务 `summary` 改按显示宽度计（汉字、全角符号与表情占 2，英文、数字与半角标点占 1），中文上限 40（约 20 个汉字或 40 个英文字符）、英文上限 60；超出部分截断并补省略号，空白短总结沿用原值，工具 Schema 不再声明硬性 `maxLength`。
+- **校验失败如实报错**：手动写入路径的账本校验失败改带 `INVALID_ARGUMENT`，真实原因原样返回调用方；未分类的服务端异常改报新增的 `INTERNAL_ERROR`（不外泄原始文本），“宿主连接不可用”只在 `ECONNREFUSED` 等真实连接失败时出现。此前 21 个字符的短总结会被误报为“宿主连接不可用，请检查插件状态”。
+
 ## 1.4.2 (2026-12-03)
 
 - **Claude Desktop `localhost:6665` debugger compatibility & WHATWG bad-port bypass**: Updated `src/harnesses/claude/claude-injector.cjs` to probe `6665`, `9229`, and dynamically discovered codesign-verified Claude loopback debugger ports while resetting `Enable Main Process Debugger*` menu items by prefix; replaced `fetch` and `undici` `WebSocket` on restricted loopback ports (`6665–6669`) in `src/cdp.cjs` with `node:http` and a zero-dependency RFC 6455 `LoopbackWebSocket` client so newer Claude Desktop builds attach and mount sidebar rings reliably.

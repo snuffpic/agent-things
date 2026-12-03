@@ -1,6 +1,6 @@
 {
   "name": "agent-things-dsh",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Agent Things progress rings, source-linked AI to-dos, and /things cards for DeepSeek Harness",
   "icon": "./icon.svg",
   "license": "MIT",

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { transcriptTurns, pageClaudeTurns, ClaudeTranscriptServer } = require('../src/harnesses/claude/claude-source.cjs');
 const { ClaudeService } = require('../src/harnesses/claude/claude-service.cjs');
-const { inspectorOwner, ClaudeInjector } = require('../src/harnesses/claude/claude-injector.cjs');
+const { inspectorOwner, findInspector, parseLoopbackPorts, ClaudeInjector } = require('../src/harnesses/claude/claude-injector.cjs');
 const { installClaudeMcp, disableClaudeMcp } = require('../src/claude-mcp-config.cjs');
 const { runClaudeAnalysis } = require('../src/harnesses/claude/claude-runner.cjs');
 
@@ -122,6 +122,72 @@ test('Inspector ownership rejects a foreign listener before contacting its endpo
     signatureChecked = true; return { stdout: '' };
   } }), /其他进程/);
   assert.equal(signatureChecked, false);
+});
+
+test('findInspector supports Claude port 6665, skips foreign listeners on default ports, and discovers dynamic loopback ports', async () => {
+  assert.deepEqual(
+    parseLoopbackPorts('p26544\nn127.0.0.1:6665\nn[::1]:7788\nn*:8080\nn0.0.0.0:9999\n'),
+    [6665, 7788],
+  );
+
+  // Case 1: Claude listens on new port 6665
+  const queried1 = [];
+  const hit6665 = await findInspector({
+    execute: async (command, args) => {
+      if (command.endsWith('lsof') && args.includes('-iTCP:6665')) return { stdout: '26544\n' };
+      if (command.endsWith('lsof')) { const err = new Error('none'); err.code = 1; throw err; }
+      if (command.endsWith('/ps')) return { stdout: `${process.getuid()} /Applications/Claude.app/Contents/MacOS/Claude\n` };
+      if (command.endsWith('/codesign')) return { stdout: '' };
+      throw new Error(`Unexpected command ${command}`);
+    },
+    list: async port => {
+      queried1.push(port);
+      return [{ type: 'node', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/abc` }];
+    },
+  });
+  assert.equal(hit6665.pid, 26544);
+  assert.equal(hit6665.port, 6665);
+  assert.deepEqual(queried1, [6665]);
+
+  // Case 2: Foreign process occupies 6665, Claude listens on legacy 9229 (must never contact 6665)
+  const queried2 = [];
+  const hit9229 = await findInspector({
+    execute: async (command, args) => {
+      if (command.endsWith('lsof') && args.includes('-iTCP:6665')) return { stdout: '111\n' };
+      if (command.endsWith('lsof') && args.includes('-iTCP:9229')) return { stdout: '222\n' };
+      if (command.endsWith('/ps') && args.includes('111')) return { stdout: `${process.getuid()} /Applications/Other.app/Contents/MacOS/Other\n` };
+      if (command.endsWith('/ps') && args.includes('222')) return { stdout: `${process.getuid()} /Applications/Claude.app/Contents/MacOS/Claude\n` };
+      if (command.endsWith('/codesign')) return { stdout: '' };
+      const err = new Error('none'); err.code = 1; throw err;
+    },
+    list: async port => {
+      queried2.push(port);
+      return [{ type: 'node', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/legacy` }];
+    },
+  });
+  assert.equal(hit9229.pid, 222);
+  assert.equal(hit9229.port, 9229);
+  assert.deepEqual(queried2, [9229]);
+
+  // Case 3: Future Claude version moves inspector to dynamic loopback port 7788
+  const queried3 = [];
+  const hitDynamic = await findInspector({
+    execute: async (command, args) => {
+      if (command.endsWith('lsof') && args.includes('-Fpn')) return { stdout: 'p333\nf196\nn127.0.0.1:7788\n' };
+      if (command.endsWith('lsof') && args.includes('-iTCP:7788')) return { stdout: '333\n' };
+      if (command.endsWith('lsof')) { const err = new Error('none'); err.code = 1; throw err; }
+      if (command.endsWith('/ps')) return { stdout: `${process.getuid()} /Applications/Claude.app/Contents/MacOS/Claude\n` };
+      if (command.endsWith('/codesign')) return { stdout: '' };
+      throw new Error(`Unexpected command ${command}`);
+    },
+    list: async port => {
+      queried3.push(port);
+      return [{ type: 'node', webSocketDebuggerUrl: `ws://127.0.0.1:${port}/future` }];
+    },
+  });
+  assert.equal(hitDynamic.pid, 333);
+  assert.equal(hitDynamic.port, 7788);
+  assert.deepEqual(queried3, [7788]);
 });
 
 test('attached Claude uses its heartbeat without repeatedly spawning native processes', async t => {
@@ -462,6 +528,7 @@ test('claude-harness reconcile uses declarative CSS layout that survives main-bu
   const injectedStyle = styleNodes.get('agent-things-claude-layout');
   assert.ok(injectedStyle, 'expected declarative layout style element');
   assert.match(injectedStyle.textContent, /var\(--df-row-px, 2px\) \+ var\(--df-row-indent, 0px\)\)\) \+ 28px\) !important/);
+  assert.match(injectedStyle.textContent, /height: 28px; display: flex; align-items: center; justify-content: center;/);
   assert.doesNotMatch(injectedStyle.textContent, /\* 0\.3/);
   assert.equal(row.getAttribute('data-agent-things-mounted'), '1');
   assert.equal(activeMain.style.paddingInlineStart, '', 'must not hardcode static inline padding on main button');

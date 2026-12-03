@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.2 (2026-12-03)
+
+- **Claude Desktop `localhost:6665` debugger compatibility & WHATWG bad-port bypass**: Updated `src/harnesses/claude/claude-injector.cjs` to probe `6665`, `9229`, and dynamically discovered codesign-verified Claude loopback debugger ports while resetting `Enable Main Process Debugger*` menu items by prefix; replaced `fetch` and `undici` `WebSocket` on restricted loopback ports (`6665–6669`) in `src/cdp.cjs` with `node:http` and a zero-dependency RFC 6455 `LoopbackWebSocket` client so newer Claude Desktop builds attach and mount sidebar rings reliably.
+- **Claude sidebar ring vertical centering fix**: Expanded `.status-slot-injected` height from `24px` to `28px` with flex centering (`align-items: center; justify-content: center`) in `src/harnesses/claude/claude-harness.js` to match the `28px` inner ring host and eliminate the `2px` downward offset relative to the selected row highlight.
+
+---
+
+- **适配新版 Claude Desktop `localhost:6665` 调试端口并绕过 WHATWG 禁口拦截**：优化 `src/harnesses/claude/claude-injector.cjs`，依次验签探测 `6665`、`9229` 及动态发现的本机回环调试端口，并按前缀复位 `Enable Main Process Debugger*` 菜单勾选状态；在 `src/cdp.cjs` 中将 `listTargets` 改为原生 `node:http`，并为 Node.js `undici` 拦截的 `6665–6669` 禁口段新增零依赖 RFC 6455 `LoopbackWebSocket` 客户端，修复新版 Claude Desktop 开启主进程调试器后无法挂载侧栏圆环的问题。
+- **修复 Claude 侧栏圆环相对选中条垂直偏下未居中**：将 `src/harnesses/claude/claude-harness.js` 中 `.status-slot-injected` 高度由 `24px` 调整为 `28px` 并启用 Flex 居中对齐，与内部 `28px` 圆环宿主保持一致，消除相对灰色选中条 `2px` 的垂直下偏。
+
 ## 1.4.1 (2026-12-02)
 
 - **ChatGPT (`com.openai.codex`) cold-start modal error fix**: Updated the macOS startup watcher (`src/startup/controller.cjs`, `src/startup/watch.cjs`) to wait for `com.openai.codex` startup critical-path completion markers in its per-PID launch log (with a 7 s conservative fallback when logs are absent and automatic skip on bootstrap failure) before sending `terminate()`, eliminating the "ChatGPT failed to start / RPC session was shut down by disposing the main stub" dialog on first launch.

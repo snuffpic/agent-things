@@ -20,7 +20,7 @@
     style.textContent = [
       `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] { position: relative !important; }`,
       `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] > [data-row-main-button] { padding-inline-start: calc(var(${INSET_VAR}, calc(var(--df-row-px, 2px) + var(--df-row-indent, 0px))) + 28px) !important; }`,
-      `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] > .status-slot-injected { position: absolute; inset-inline-start: var(${INSET_VAR}, calc(var(--df-row-px, 2px) + var(--df-row-indent, 0px))); top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: flex; z-index: 4; }`,
+      `.dframe-sidebar .df-session-list [data-row][${MOUNTED_ATTR}="1"] > .status-slot-injected { position: absolute; inset-inline-start: var(${INSET_VAR}, calc(var(--df-row-px, 2px) + var(--df-row-indent, 0px))); top: 50%; transform: translateY(-50%); width: 24px; height: 28px; display: flex; align-items: center; justify-content: center; z-index: 4; }`,
     ].join('\n');
     document.head.append(style);
   };

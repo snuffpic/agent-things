@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0 (2026-12-06)
+
+- **DeepSeek Harness: the row's running indicator no longer fights the ring**: `SessionNodeItem` renders `showStatus ? <SessionStatusDots/> : renderSlot('sidebar.session.row.leading')`, so while a Session is running the leading slot does not exist at all. The reconciler now falls back to the row's always-present leading cell, hides the host's `ongoing` dot and shows the ring there, and replaces the timestamp with a 14px clone of that dot.
+- **Pending interaction outranks the ring**: DSH ranks `pendingInteraction` above `running`, so `warning` / `done` dots keep the leading cell and the ring only appears on hover or focus (`data-at-native-priority`).
+- **Ending a turn restores the row**: hiding is written as an inline style React never undoes, so `restoreRow()` puts the timestamp back, drops the clone, clears the priority mark and un-hides the native dot — called both when the anchor returns and from the per-pass sweep.
+
+---
+
+- **DeepSeek Harness：进行中指示器不再和进度环抢位置**：`SessionNodeItem` 是 `showStatus ? <SessionStatusDots/> : renderSlot('sidebar.session.row.leading')`，会话进行中时前导槽根本不存在。reconcile 现在退回该行恒存的前导格，隐藏宿主的 `ongoing` 点、把环挂在那里，并用一个 14px 点的克隆替代时间戳。
+- **待审批优先于进度环**：DSH 把 `pendingInteraction` 排在 `running` 之前，所以 `warning` / `done` 点保留前导格，环只在 hover / focus 时出现（`data-at-native-priority`）。
+- **一轮结束会把行恢复原状**：隐藏是用内联样式写的、React 不会撤销，`restoreRow()` 负责还原时间、回收克隆、清除优先级标记、放回原生点——锚点回归时与每轮 sweep 各调一次。
+
 ## 1.4.4 (2026-12-06)
 
 - **Per-harness data directories, no more cross-app paths**: Added `src/data-dir.cjs` as the single source for every data location (`AGENT_THINGS_DATA_DIR`, per-harness `AGENT_THINGS_*_DIR`, `AGENT_THINGS_HOST`) and rewired `i18n.cjs`, `npm-updates.cjs`, `launchd.cjs`, `codex-mcp-config.cjs`, `cli/setup-orchestrator.cjs`, `claude-inline-install.cjs` and `harnesses/deepseek/dsh-service.cjs` to use it. The DSH build resolves to `AgentThings/deepseek` and no longer touches `Application Support/CodexSessionStatus`; the Codex build keeps its historical location. Removed the last absolute user path from the shipped bundle.

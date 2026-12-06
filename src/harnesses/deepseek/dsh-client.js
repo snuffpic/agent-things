@@ -202,6 +202,10 @@ const HOST_LAYOUT_CSS = `
   align-items: center !important;
   justify-content: center !important;
 }
+/* 待审批 / 已完成：原生状态点优先级高于进度环，环退到 hover/focus 才显示 */
+[data-row-key^="session:"][data-at-native-priority]:not(:hover):not(:focus-within) > span:first-child > [data-codex-session-status] {
+  opacity: 0 !important;
+}
 [data-at-dsh-leading-slot] {
   display: inline-flex;
   align-items: center;
@@ -1133,6 +1137,96 @@ function composeSidebarHtml({ rawHtml, bridgeId, sessionId, lang, theme }) {
     html = html.replace('</head>', `${bootstrap}\n</head>`);
   }
   return html;
+}
+
+
+// 有的宿主/测试环境里 children 只是类数组，不能直接展开
+function childListOf(node) {
+  return node && node.children ? Array.prototype.slice.call(node.children) : [];
+}
+
+// rowResting 里的时间戳（DSH 源码里就是 primaryStatus.trailingLabel ?? timeLabel(...) 那个 span）
+function timeElementOf(row) {
+  const resting = childListOf(row).find(node => String(node.className || '').includes('rowResting'));
+  if (!resting) return null;
+  return childListOf(resting).find(node => /_time|_timestamp/.test(String(node.className || ''))) || null;
+}
+
+// 会话结束后把这一行恢复原状：时间还原、克隆回收、优先级标记清掉、我们隐藏过的原生点放回来。
+// 不这么做的话，隐藏是强制写在 style 上的，React 不会替我们复原。
+function restoreRow(row) {
+  // 宿主 / 测试环境的最小 DOM 可能没有 setAttribute 或 style，逐项做能力判断
+  try {
+    const timeEl = timeElementOf(row);
+    if (timeEl && timeEl.style && timeEl.style.display === 'none') timeEl.style.removeProperty('display');
+    const badge = row.querySelector?.('[data-at-running-badge]');
+    if (badge) badge.remove();
+    if (typeof row.removeAttribute === 'function') row.removeAttribute('data-at-native-priority');
+    const cell = row.firstElementChild;
+    if (!cell) return;
+    for (const node of childListOf(cell)) {
+      if (typeof node.getAttribute !== 'function' || node.getAttribute('data-at-running-hidden') !== '1') continue;
+      node.removeAttribute('data-at-running-hidden');
+      if (node.style) node.style.removeProperty('display');
+    }
+  } catch { /* 最小 DOM 上恢复失败不影响挂载 */ }
+}
+
+// 会话结束（showStatus 变回 false）时 DSH 会把 <SessionStatusDots/> 整个卸载，
+// 但它不会碰我们克隆出来的节点 —— 每轮 reconcile 收一次，避免残留。
+function sweepRunningBadges() {
+  for (const badge of document.querySelectorAll('[data-at-running-badge]')) {
+    const row = badge.closest('[data-row-key^="session:"]');
+    const cell = row && row.firstElementChild;
+    const stillHidden = cell && childListOf(cell).some(node => node.getAttribute('data-at-running-hidden') === '1');
+    if (!stillHidden) restoreRow(row);
+  }
+}
+
+// 进行中时把状态点搬进 rowResting，用「替代时间戳」的方式呈现：
+// 隐藏左侧原生点 + 隐藏时间文本 + 在原时间位置放一个克隆。只做 hide/clone，不搬 React 的节点。
+// 只处理"在动"的点（ongoing）；done / 待审批这类静止状态点留在原位并还原时间。
+function isAnimatedDot(node) {
+  return [node, ...node.querySelectorAll('*')].some(el => {
+    const style = getComputedStyle(el);
+    if (style.animationName && style.animationName !== 'none') return true;
+    return Boolean(el.querySelector?.('animateTransform, animate'));
+  });
+}
+
+function moveStateDot(row, dot) {
+  if (!isAnimatedDot(dot)) {
+    if (typeof dot.getAttribute === 'function' && dot.getAttribute('data-at-running-hidden') === '1') {
+      dot.removeAttribute('data-at-running-hidden');
+      if (dot.style) dot.style.removeProperty('display');
+    }
+    const stale = row.querySelector('[data-at-running-badge]');
+    if (stale) stale.remove();
+    const timeEl = timeElementOf(row);
+    if (timeEl) timeEl.style.removeProperty('display');
+    return;
+  }
+  if (typeof dot.setAttribute === 'function' && dot.getAttribute('data-at-running-hidden') !== '1') {
+    dot.setAttribute('data-at-running-hidden', '1');
+    if (dot.style) dot.style.display = 'none';
+  }
+  const resting = childListOf(row).find(node => String(node.className || '').includes('rowResting'));
+  if (!resting) return;
+  const timeEl = timeElementOf(row);
+  if (timeEl) timeEl.style.display = 'none';   // 进行中：用状态点替代时间戳本身
+  let badge = resting.querySelector('[data-at-running-badge]');
+  if (!badge) {
+    badge = dot.cloneNode(true);
+    badge.removeAttribute('id');
+    badge.setAttribute('data-at-running-badge', '');
+    badge.setAttribute('aria-hidden', 'true');
+    badge.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;opacity:.8';
+  }
+  if (timeEl) {
+    if (timeEl.nextElementSibling !== badge) resting.insertBefore(badge, timeEl.nextSibling);
+  } else if (badge.parentElement !== resting) {
+    resting.appendChild(badge);
+  }
 }
 
 function makeUiComponents(ctx, bridge) {
@@ -2390,8 +2484,27 @@ function installSidebarRingHarness(bridge) {
         const rowKey = row.getAttribute('data-row-key') || '';
         if (!rowKey.startsWith('session:')) continue;
         const sessionId = rowKey.slice('session:'.length);
-        const slot = row.querySelector('[data-at-dsh-leading-slot]');
-        if (!sessionId || !slot) continue;
+        // 源码事实（@deepseek-ai/dsh-client-ui-sidebar 的 SessionNodeItem）：
+        //   showStatus ? <SessionStatusDots/> : renderSlot('sidebar.session.row.leading')
+        // 也就是说会话「进行中 / 待审批 / 有新消息」时，leading 槽根本不会渲染，
+        // 我们的锚点随之消失，只剩宿主自己的 state dot。这里退回外层恒存的槽容器，
+        // 并把 state dot 挂到右侧时间戳旁边。
+        const anchor = row.querySelector('[data-at-dsh-leading-slot]');
+        const cell = row.firstElementChild;
+        const nativeDot = anchor || !cell
+          ? null
+          : childListOf(cell).find(node => !node.hasAttribute('data-codex-session-status') && !node.hasAttribute('data-at-running-badge')) || null;
+        if (!sessionId || (!anchor && !nativeDot)) continue;
+        const slot = anchor || cell;
+        // 锚点回来说明这一行已经不处于 showStatus 分支：把上次的隐藏/克隆全部复原
+        if (anchor) restoreRow(row);
+        // 原生点（warning=待审批 / done=已完成）优先级高于进度环：
+        // 左侧 24px 格留给它，环退到 hover/focus 才显示，避免两颗图标挤在一起。
+        const nativePriority = Boolean(nativeDot) && !isAnimatedDot(nativeDot);
+        if (typeof row.setAttribute === 'function') {
+          if (nativePriority) row.setAttribute('data-at-native-priority', '');
+          else row.removeAttribute('data-at-native-priority');
+        }
 
         const key = keyForSession(sessionId);
         const title = resolveSessionTitleFromDom(sessionId) || getPresentation(bridge.getLang())?.strings?.sessionFallbackTitle || 'Session';
@@ -2402,6 +2515,12 @@ function installSidebarRingHarness(bridge) {
           } else {
             if (existing.title !== title) existing.title = title;
             paint(existing);
+            if (!anchor && cell) {
+              const again = childListOf(cell).find(node => !node.hasAttribute('data-codex-session-status')
+                && !node.hasAttribute('data-at-running-badge')
+                && node.getAttribute('data-at-running-hidden') !== '1') || null;
+              if (again) moveStateDot(row, again);
+            }
             continue;
           }
         }
@@ -2430,7 +2549,9 @@ function installSidebarRingHarness(bridge) {
         });
         mounted.set(row, entry);
         paint(entry);
+        if (nativeDot) moveStateDot(row, nativeDot);
       }
+      sweepRunningBadges();
     },
     dispose() {
       // Keep shared global harness intact if an independent embedded card unmounts.

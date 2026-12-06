@@ -235,7 +235,7 @@ function buildBundle({ outDir = OUT } = {}) {
     '',
     '- **Session status & progress rings**: Set `unfinished`, `waiting`, or `completed` states and fine-grained percentage rings from the sidebar or conversation header.',
     '- **Right workspace & `/things` cards**: View all extracted to-dos, manually added tasks, and session notes; click any source-linked item to jump directly to the originating message.',
-    '- **`/things` slash command & MCP sync**: Read or update task lists from prompts via `/things` or the bundled MCP tools, backed by `~/.codex/session-status/manual-state.json`.',
+    '- **`/things` slash command & MCP sync**: Read or update task lists from prompts via `/things` or the bundled MCP tools, backed by `~/Library/Application Support/AgentThings/deepseek/manual-state.json`.',
     '- **Independent analysis model & reasoning effort**: Configure the model used for background task extraction (defaults to `DeepSeek-V4.1-Flash` with `Low` reasoning effort, and supports custom API models added in DSH) from this plugin settings page.',
     '',
   ].join('\n');
@@ -250,7 +250,7 @@ function buildBundle({ outDir = OUT } = {}) {
     '',
     '- **会话状态与进度圆环**：在左侧会话列表和对话顶部状态栏快速标记「未完成」「等待反馈」「已完成」及 `25%` / `50%` / `75%` / `90%` / `100%` 精细进度，并记录会话备忘。',
     '- **右侧工作区与 `/things` 卡片**：集中查看 AI 提取的待办与手动任务；点击带来源角标的条目可直接跳回并高亮对应的历史回复消息。',
-    '- **`/things` 斜杠命令与跨端同步**：支持通过 `/things` 命令和内置 MCP 工具更新任务，进度状态通过共享账本 `~/.codex/session-status/manual-state.json` 保持同步。',
+    '- **`/things` 斜杠命令与跨端同步**：支持通过 `/things` 命令和内置 MCP 工具更新任务，进度状态通过共享账本 `~/Library/Application Support/AgentThings/deepseek/manual-state.json` 保持同步。',
     '- **独立任务解析模型与思考程度设置**：可在本插件设置页选择专门用于解析待办的可用模型（含通过 DSH 添加的自定义 API 模型）与思考程度（`Off` / `Low` / `High` / `Max`），默认优先使用 `DeepSeek-V4.1-Flash` 与 `Low`。',
     '',
   ].join('\n');
@@ -280,6 +280,15 @@ function buildBundle({ outDir = OUT } = {}) {
     fs.copyFileSync(absPath, dst);
   }
   copyDirRecursive(path.join(SRC, 'analysis-assets'), path.join(targetDir, 'src/analysis-assets'));
+
+  // 6a. 这份产物只服务 DSH：默认 harness 必须是 dsh。任何回退到 codex 都会把状态写进别家容器。
+  const dataDirFile = path.join(targetDir, 'src/data-dir.cjs');
+  if (fs.existsSync(dataDirFile)) {
+    const source = fs.readFileSync(dataDirFile, 'utf8');
+    const patched = source.replace("const DEFAULT_HOST = 'codex';", "const DEFAULT_HOST = 'dsh';");
+    if (patched === source) throw new Error('src/data-dir.cjs 的 DEFAULT_HOST 锚点变了，需要同步更新 build-dsh-bundle.cjs');
+    fs.writeFileSync(dataDirFile, patched, 'utf8');
+  }
 
   // 6b. Replace macOS-only Swift bridge lock with portable cross-platform atomic PID lock
   const portableStateLock = `'use strict';
@@ -397,6 +406,21 @@ module.exports = { withStateFileLock, tryAcquirePidLock };
 
   // 7. Build wrapped client.js
   fs.writeFileSync(path.join(targetDir, 'lib/client.js'), buildClientBundle(packageName, rootPkg.version), 'utf8');
+
+  // 7b. 发布前自检：产物里不许出现绝对用户路径
+  const offenders = [];
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') walk(full);
+      } else if (/\.(cjs|js|mjs|json|yml|md)$/.test(entry.name)) {
+        if (fs.readFileSync(full, 'utf8').includes('/Users/')) offenders.push(path.relative(targetDir, full));
+      }
+    }
+  };
+  walk(targetDir);
+  if (offenders.length) throw new Error(`DSH 产物包含绝对用户路径：${offenders.join(', ')}`);
 
   return { outDir: targetDir, copiedFiles: deps.length };
 }

@@ -7,6 +7,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
 
+// 宿主内加载 CJS 运行时前先声明 harness，数据根才不会回落到 Codex 的容器。
+process.env.AGENT_THINGS_HOST = process.env.AGENT_THINGS_HOST || 'dsh';
+
 function resolveRuntimeRoots() {
   const candidates = [
     {

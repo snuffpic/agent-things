@@ -4,7 +4,11 @@ const path = require('node:path');
 const os = require('node:os');
 
 const DEFAULT_CODEX_HOME = path.join(os.homedir(), '.codex');
-const DEFAULT_SCRIPT_PATH = path.join(os.homedir(), 'Library/Application Support/CodexSessionStatus/runtime/bin/codex-session-status.cjs');
+const { dataDirFor } = require('./data-dir.cjs');
+// 由安装目录推导，跟随 AGENT_THINGS_CODEX_DIR 等覆盖项，不再写死用户路径。
+const defaultScriptPath = () => trimmedPath(process.env.AGENT_THINGS_CODEX_SCRIPT)
+  || path.join(dataDirFor('codex'), 'runtime/bin/codex-session-status.cjs');
+const trimmedPath = value => (typeof value === 'string' && value.trim() ? value.trim() : '');
 const SECTION_REGEX = /(?:^|\r?\n)\[mcp_servers\.session_status\](?:\r?\n(?!\[).*)*(?:\r?\n|$)/;
 
 function getConfigFile(codexHome = DEFAULT_CODEX_HOME) {
@@ -13,7 +17,7 @@ function getConfigFile(codexHome = DEFAULT_CODEX_HOME) {
 
 function installCodexMcp({
   codexHome = DEFAULT_CODEX_HOME,
-  scriptPath = DEFAULT_SCRIPT_PATH,
+  scriptPath = defaultScriptPath(),
   nodeBin = process.execPath
 } = {}) {
   const file = getConfigFile(codexHome);

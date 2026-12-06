@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 
 const { readConfiguredLang } = require('./i18n.cjs');
+const { dataDirFor } = require('./data-dir.cjs');
 
 function syncClaudeInline(root, enabled, { home = (process.env.HOME || os.homedir()), lang } = {}) {
   const en = (lang || readConfiguredLang()) === 'en';
@@ -20,7 +21,7 @@ function syncClaudeInline(root, enabled, { home = (process.env.HOME || os.homedi
     }
   }
   if (enabled && !fs.existsSync(source)) throw new Error(en ? 'Package is missing Claude session card' : '安装包缺少 Claude 会话卡片');
-  const backup = path.join(home, 'Library/Application Support/CodexSessionStatus/backups', `claude-inline-${Date.now()}-${process.pid}`);
+  const backup = path.join(dataDirFor('claude', { env: { ...process.env, HOME: home } }), 'backups', `claude-inline-${Date.now()}-${process.pid}`);
   fs.mkdirSync(backup, { recursive: true, mode: 0o700 });
   if (enabled) fs.cpSync(source, path.join(backup, 'staged'), { recursive: true });
   if (exists) fs.renameSync(destination, path.join(backup, 'previous'));

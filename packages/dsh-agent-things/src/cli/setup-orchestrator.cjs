@@ -16,10 +16,11 @@ const { ANTIGRAVITY_CDP_PORT } = require('../cdp.cjs');
 
 const LABEL = 'com.codexsessionstatus.agent';
 const home = process.env.HOME || os.homedir();
-const DATA_DIR = path.join(home, 'Library/Application Support/CodexSessionStatus');
-const AGY_STATE_DIR = path.join(home, '.gemini/antigravity/session-status');
+const { dataDirFor, logDirFor } = require('../data-dir.cjs');
+const DATA_DIR = dataDirFor('codex', { home });
+const AGY_STATE_DIR = dataDirFor('antigravity', { home });
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
-const LOG_DIR = path.join(home, 'Library/Logs/CodexSessionStatus');
+const LOG_DIR = logDirFor('codex', { home });
 const PLIST_FILE = path.join(home, 'Library/LaunchAgents', `${LABEL}.plist`);
 
 function readConfig({ file = CONFIG_FILE } = {}) {

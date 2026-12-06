@@ -6,12 +6,15 @@ const { execFileSync } = require('node:child_process');
 
 const LABEL = 'com.codexsessionstatus.agent';
 const UPDATE_LABEL = 'com.codexsessionstatus.update';
+const { dataDirFor, logDirFor } = require('./data-dir.cjs');
 const home = os.homedir();
-const paths = {
-  installDir: path.join(home, 'Library/Application Support/CodexSessionStatus'),
-  logDir: path.join(home, 'Library/Logs/CodexSessionStatus'),
+const host = process.env.AGENT_THINGS_HOST || 'codex';
+const resolvePaths = () => ({
+  installDir: dataDirFor(host, { home }),
+  logDir: logDirFor(host, { home }),
   plist: path.join(home, 'Library/LaunchAgents', `${LABEL}.plist`)
-};
+});
+const paths = resolvePaths();
 const LEGACY_LABEL = 'com.codexplus.agent';
 const legacyPaths = {
   installDir: path.join(home, 'Library/Application Support/CodexPlus'),

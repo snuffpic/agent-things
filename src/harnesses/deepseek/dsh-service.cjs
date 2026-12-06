@@ -15,6 +15,7 @@ const { inspectGit, requireGitRemote } = require('../../analysis-git.cjs');
 const { normalizeProjectPath } = require('../../project-path.cjs');
 const { progressError, errorDetails } = require('../../progress-error.cjs');
 const { readConfiguredLang, normalizeLang, formatSessionMarkdownSummary, getUi } = require('../../i18n.cjs');
+const { dataDirFor } = require('../../data-dir.cjs');
 const { FULL_PASS_MAX_BYTES, FULL_PASS_TOKEN_BUDGET } = require('../../analysis-budget.cjs');
 const { readDshSessionSnapshot, buildItemCoordinateIndex, DshTranscriptServer } = require('./dsh-source.cjs');
 const {
@@ -61,10 +62,14 @@ function resolveDefaultDshStateFile({ dshHome, platform = process.platform, env 
   if (env?.AGENT_THINGS_DSH_STATE && env.AGENT_THINGS_DSH_STATE.trim()) {
     return path.resolve(env.AGENT_THINGS_DSH_STATE.trim());
   }
-  if (platform === 'darwin') {
-    return path.join(env?.HOME || os.homedir(), 'Library', 'Application Support', 'AgentThings', 'deepseek', 'manual-state.json');
-  }
-  return path.join(dshHome || resolveDefaultDshHome({ env }), 'agent-things', 'manual-state.json');
+  // 显式传入的 dshHome 优先，便于宿主/测试把状态钉在指定目录。
+  const explicitHome = typeof dshHome === 'string' && dshHome.trim() ? dshHome.trim() : '';
+  if (explicitHome) return path.join(path.resolve(explicitHome), 'agent-things', 'manual-state.json');
+  // 非 macOS 上没有历史包袱，DSH_HOME 直接决定位置。
+  const envHome = platform === 'darwin' ? '' : (typeof env?.DSH_HOME === 'string' ? env.DSH_HOME.trim() : '');
+  if (envHome) return path.join(path.resolve(envHome), 'agent-things', 'manual-state.json');
+  // darwin 走统一解析器：AgentThings/deepseek，与旧版位置一致，老状态文件不搬家。
+  return path.join(dataDirFor('dsh', { env, platform }), 'manual-state.json');
 }
 
 function normalizeMessageText(text) {

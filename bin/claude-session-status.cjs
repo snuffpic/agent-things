@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+// 声明所属 harness：目录解析（data-dir.cjs）据此选择数据根。
+process.env.AGENT_THINGS_HOST = process.env.AGENT_THINGS_HOST || 'claude';
 const { ClaudeService, DEFAULT_PORT, DEFAULT_STATE_FILE } = require('../src/harnesses/claude/claude-service.cjs');
 const { ClaudeInjector } = require('../src/harnesses/claude/claude-injector.cjs');
 const { requestProgressHttp } = require('../src/local-progress-http.cjs');

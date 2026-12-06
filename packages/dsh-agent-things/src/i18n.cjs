@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createPresentation } = require('./ui-foundation.cjs');
+const { agentThingsRoot, dataDirFor, detectHost } = require('./data-dir.cjs');
 
 const SUPPORTED_LANGS = ['zh', 'en'];
 const configCache = new Map();
@@ -95,23 +96,26 @@ function detectSystemLang(env = process.env, { readDefaults = true, appleLanguag
 }
 
 function getDataDir(env = process.env) {
-  const home = env?.HOME || os.homedir();
-  return path.join(home, 'Library', 'Application Support', 'CodexSessionStatus');
+  return dataDirFor(detectHost(env), { env });
 }
 
 function resolveConfigPath({ file, dataDir, homeDirectory, env = process.env } = {}) {
   if (file) return file;
   if (env?.SESSION_STATUS_CONFIG) return env.SESSION_STATUS_CONFIG;
-  if (dataDir) {
-    const base = path.basename(dataDir);
-    if (base === 'CodexSessionStatus') return path.join(dataDir, 'config.json');
-    const siblingConfig = path.join(dataDir, 'config.json');
-    if (fs.existsSync(siblingConfig)) return siblingConfig;
-  }
+  const candidates = [];
+  if (dataDir) candidates.push(path.join(dataDir, 'config.json'));
   if (homeDirectory) {
-    return path.join(homeDirectory, 'Library', 'Application Support', 'CodexSessionStatus', 'config.json');
+    candidates.push(path.join(homeDirectory, 'Library', 'Application Support', 'AgentThings', 'config.json'));
+    candidates.push(path.join(homeDirectory, 'Library', 'Application Support', 'CodexSessionStatus', 'config.json'));
   }
-  return path.join(getDataDir(env), 'config.json');
+  candidates.push(path.join(agentThingsRoot({ env }), 'config.json'));
+  candidates.push(path.join(getDataDir(env), 'config.json'));
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch { /* 继续找下一个候选 */ }
+  }
+  return candidates[candidates.length - 1];
 }
 
 function readConfiguredLang(options = {}) {

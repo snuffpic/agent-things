@@ -39,7 +39,8 @@ test('dsh-installer checks Node semver compatibility and probes runtime/profiles
   fs.mkdirSync(webDir, { recursive: true });
   fs.writeFileSync(path.join(webDir, 'package.json'), JSON.stringify({
     name: 'dsh-profile-web',
-    dependencies: { [BUNDLE_NAME]: 'link:/tmp/pkg' },
+    // 用沙盒内保证不存在的路径，别依赖 /tmp 的全局状态
+    dependencies: { [BUNDLE_NAME]: `link:${path.join(root, 'missing-pkg')}` },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', BUNDLE_NAME] } },
   }));
 

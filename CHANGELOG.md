@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.4 (2026-12-06)
+
+- **Per-harness data directories, no more cross-app paths**: Added `src/data-dir.cjs` as the single source for every data location (`AGENT_THINGS_DATA_DIR`, per-harness `AGENT_THINGS_*_DIR`, `AGENT_THINGS_HOST`) and rewired `i18n.cjs`, `npm-updates.cjs`, `launchd.cjs`, `codex-mcp-config.cjs`, `cli/setup-orchestrator.cjs`, `claude-inline-install.cjs` and `harnesses/deepseek/dsh-service.cjs` to use it. The DSH build resolves to `AgentThings/deepseek` and no longer touches `Application Support/CodexSessionStatus`; the Codex build keeps its historical location. Removed the last absolute user path from the shipped bundle.
+- **Regression tests**: New `test/data-dir.test.cjs` covers precedence, per-platform defaults and host fallback; the npm-updates vm loader registers the new module, and the DSH installer probe no longer depends on a global `/tmp` path.
+- **Sidebar rings are clickable again in ChatGPT**: The reserved leading area of a sidebar row computes `pointer-events: none` until it is hovered, so the injected ring inherited an inert hit area and clicks did nothing even though the listener was attached. `attachHost` now sets `pointer-events: auto` on the ring host and its shadow root, verified over CDP (`panels` goes 0 → 1 on click).
+
+---
+
+- **各 harness 独立数据目录，不再写入别家容器**：新增 `src/data-dir.cjs` 作为所有数据位置的唯一来源（`AGENT_THINGS_DATA_DIR`、各端 `AGENT_THINGS_*_DIR`、`AGENT_THINGS_HOST`），并让 `i18n.cjs`、`npm-updates.cjs`、`launchd.cjs`、`codex-mcp-config.cjs`、`cli/setup-orchestrator.cjs`、`claude-inline-install.cjs`、`harnesses/deepseek/dsh-service.cjs` 全部改走它。DSH 版本落到 `AgentThings/deepseek`，不再读写 `Application Support/CodexSessionStatus`；Codex 版本保持历史位置不动。发布产物中最后一处绝对用户路径已消失。
+- **回归测试**：新增 `test/data-dir.test.cjs` 覆盖优先级、各平台默认目录与宿主回落；npm-updates 的 vm 加载器登记新模块，DSH 安装器探针不再依赖全局 `/tmp` 路径。
+- **ChatGPT 侧栏圆环恢复可点**：侧栏行的前导区在未悬停时计算值是 `pointer-events: none`，注入的圆环继承了这块惰性命中区，监听器在、点击却没反应。`attachHost` 现在给宿主和 shadow root 都写 `pointer-events: auto`，并用 CDP 验证（点击后 `panels` 从 0 变 1）。
+
 ## 1.4.3 (2026-12-03)
 
 - **Task short summaries are truncated instead of rejected**: `update_session_tasks` and analysis merges in `src/analysis-ledger.cjs` now measure each task `summary` by display width (Han characters, full-width symbols and emoji count 2; Latin letters, digits and half-width punctuation count 1) with a limit of 40 in Chinese (about 20 Han characters or 40 Latin characters) and 60 in English. Longer text is truncated with an ellipsis, a blank summary keeps the previous one, and the tool schema no longer declares a hard `maxLength`.

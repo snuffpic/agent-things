@@ -106,6 +106,7 @@ npx agent-things setup --yes
   - Antigravity：`~/.gemini/antigravity/session-status/manual-state.json`
   - Claude：`~/Library/Application Support/AgentThings/claude/manual-state.json`
   - DeepSeek Harness：`~/Library/Application Support/AgentThings/deepseek/manual-state.json`
+- 各 harness 的目录统一由 `src/data-dir.cjs` 解析，包内其它位置不再写死任何宿主路径。可用 `AGENT_THINGS_DATA_DIR` 改整个 `AgentThings` 根，或用 `AGENT_THINGS_CODEX_DIR` / `AGENT_THINGS_DSH_DIR` / `AGENT_THINGS_CLAUDE_DIR` / `AGENT_THINGS_ANTIGRAVITY_DIR` / `AGENT_THINGS_OKTAMIND_DIR` 单独改某一端；把运行时嵌进别的入口时，用 `AGENT_THINGS_HOST` 声明当前 harness。DeepSeek Harness 版本落在 `AgentThings/deepseek`，只有 Codex 版本才会碰 ChatGPT 的容器目录。
 - 插件没有任何遥测或上传服务。
 - 「更新进度」会通过本机已登录的 ChatGPT 内置 Codex CLI、Antigravity 命令行、Claude Code（Haiku）或 DeepSeek Harness（默认 `DeepSeek-V4.1-Flash · Low`，可在「插件 → agent-things-dsh」调整）调用模型，并把会话中的用户与助手文本发送给该模型；工具原始输出、思考过程和图片不会发送。
 - 桌面端 Electron 客户端通过本机调试接口显示界面（只接受本机回环地址）；DeepSeek Harness 则以 `dsh` 原生 Cordis 插件方式挂载运行。详细说明见 [SECURITY.md](../SECURITY.md)。

@@ -8,20 +8,23 @@ const launchd = require('./launchd.cjs');
 const { requestProgressHttp } = require('./local-progress-http.cjs');
 const { resolveNode } = require('./resolve.cjs');
 const { readConfiguredLang } = require('./i18n.cjs');
+const { dataDirFor, detectHost } = require('./data-dir.cjs');
 
 const REGISTRY = 'https://registry.npmjs.org';
-const DATA_DIR = path.join(os.homedir(), 'Library/Application Support/CodexSessionStatus');
-const STATUS_FILE = path.join(DATA_DIR, 'npm-update.json');
-const CHECK_FILE = path.join(DATA_DIR, 'npm-version-check.json');
+let dataDirCache = null;
+// 按当前 harness 惰性解析：模块加载期不把宿主路径写死。
+const dataDir = () => (dataDirCache ||= dataDirFor(detectHost(process.env), { home: os.homedir(), env: process.env }));
+const STATUS_FILE = () => path.join(dataDir(), 'npm-update.json');
+const CHECK_FILE = () => path.join(dataDir(), 'npm-version-check.json');
 // Bootstrap explicitly; keeping this outside LaunchAgents prevents a login-time upgrade.
-const PLIST = path.join(DATA_DIR, 'npm-update.plist');
+const PLIST = () => path.join(dataDir(), 'npm-update.plist');
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
 const ACTIVE = new Set(['queued', 'checking', 'downloading', 'waiting', 'installing']);
 const CHECK_INTERVAL_MS = 3600000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let checking;
 
-const isEn = () => readConfiguredLang({ dataDir: DATA_DIR }) === 'en';
+const isEn = () => readConfiguredLang({ dataDir: dataDir() }) === 'en';
 const msg = (zh, en) => (isEn() ? en : zh);
 
 function writeJson(file, value) {
@@ -45,7 +48,7 @@ function newerVersion(candidate, current) {
 }
 
 function installedVersion() {
-  const file = path.join(DATA_DIR, 'runtime/package.json');
+  const file = path.join(dataDir(), 'runtime/package.json');
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).version : null;
 }
 
@@ -66,7 +69,7 @@ async function getUpdateInfo({ force = false } = {}) {
   const currentVersion = installedVersion();
   const update = readUpdateStatus();
   if (!currentVersion) return { currentVersion: null, available: false, command: `npx ${PACKAGE.name}@latest`, update };
-  let cached = fs.existsSync(CHECK_FILE) ? JSON.parse(fs.readFileSync(CHECK_FILE, 'utf8')) : null;
+  let cached = fs.existsSync(CHECK_FILE()) ? JSON.parse(fs.readFileSync(CHECK_FILE(), 'utf8')) : null;
   if (cached?.currentVersion !== currentVersion) cached = null;
   if (!ACTIVE.has(update?.stage) && (force || !cached || Date.now() - Date.parse(cached.attemptedAt) >= CHECK_INTERVAL_MS)) {
     if (!checking) checking = (async () => {
@@ -78,7 +81,7 @@ async function getUpdateInfo({ force = false } = {}) {
       } catch (error) {
         result = { ...cached, currentVersion, available: cached?.available || false, attemptedAt, checkError: error.message };
       }
-      writeJson(CHECK_FILE, result);
+      writeJson(CHECK_FILE(), result);
       return result;
     })().finally(() => { checking = null; });
     cached = await checking;
@@ -114,8 +117,8 @@ async function downloadRelease(release, directory, { fetchImpl = fetch } = {}) {
 }
 
 function readUpdateStatus() {
-  if (!fs.existsSync(STATUS_FILE)) return null;
-  const state = JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8'));
+  if (!fs.existsSync(STATUS_FILE())) return null;
+  const state = JSON.parse(fs.readFileSync(STATUS_FILE(), 'utf8'));
   if (state.stage === 'queued') {
     if (/\bpid = [1-9]\d*/.test(launchd.printJob(launchd.UPDATE_LABEL) || '') || Date.now() - Date.parse(state.startedAt) < 10000) return state;
     return { ...state, stage: 'failed', error: msg('升级进程未能启动，请重试', 'Updater process failed to start; please retry') };
@@ -143,7 +146,7 @@ function pendingAnalysis() {
   const dshState = process.platform === 'darwin'
     ? path.join(os.homedir(), 'Library/Application Support/AgentThings/deepseek/manual-state.json')
     : path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'agent-things/manual-state.json');
-  const files = [path.join(DATA_DIR, 'manual-state.json'), path.join(os.homedir(), '.gemini/antigravity/session-status/manual-state.json'), path.join(os.homedir(), 'Library/Application Support/AgentThings/claude/manual-state.json'), dshState];
+  const files = [path.join(dataDir(), 'manual-state.json'), path.join(os.homedir(), '.gemini/antigravity/session-status/manual-state.json'), path.join(os.homedir(), 'Library/Application Support/AgentThings/claude/manual-state.json'), dshState];
   return files.some(file => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).timeline?.some(event => event.status === 'pending'));
 }
 
@@ -165,7 +168,7 @@ async function verifyServices({ enabledApps, runtime }) {
         }
         const label = { codex: 'com.codexsessionstatus.agent', antigravity: 'com.antigravity.session-status', claude: 'com.agentthings.claude' }[app];
         if (!/\bpid = [1-9]\d*/.test(launchd.printJob(label) || '')) throw new Error(msg(`${app} 后台服务未启动`, `${app} background service is not running`));
-        if (app === 'codex') await requestProgressHttp(path.join(DATA_DIR, 'manual-state.json'), '/health');
+        if (app === 'codex') await requestProgressHttp(path.join(dataDir(), 'manual-state.json'), '/health');
         if (app === 'antigravity') await requestProgressHttp(path.join(os.homedir(), '.gemini/antigravity/session-status/manual-state.json'), '/health');
         if (app === 'claude') await requestProgressHttp(path.join(os.homedir(), 'Library/Application Support/AgentThings/claude/manual-state.json'), '/health');
       }
@@ -181,9 +184,9 @@ async function runUpdate(id = crypto.randomUUID()) {
   let state = { id, pid: process.pid, stage: 'checking', startedAt: new Date().toISOString() };
   const publish = fields => {
     state = { ...state, ...fields, updatedAt: new Date().toISOString() };
-    writeJson(STATUS_FILE, state);
+    writeJson(STATUS_FILE(), state);
   };
-  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
   let directory;
   try {
     publish({});
@@ -191,7 +194,7 @@ async function runUpdate(id = crypto.randomUUID()) {
     publish({ currentVersion: checked.currentVersion, latestVersion: checked.latestVersion });
     if (!checked.available) { publish({ stage: 'current' }); return; }
     publish({ stage: 'downloading' });
-    directory = fs.mkdtempSync(path.join(DATA_DIR, 'npm-update-'));
+    directory = fs.mkdtempSync(path.join(dataDir(), 'npm-update-'));
     const root = await downloadRelease(checked.release, directory);
     publish({ stage: 'waiting' });
     const deadline = Date.now() + 15 * 60 * 1000;
@@ -221,10 +224,10 @@ async function startUpdateUnlocked() {
   const job = launchd.printJob(launchd.UPDATE_LABEL);
   if (/\bpid = [1-9]\d*/.test(job || '')) throw new Error(msg('升级正在进行中', 'Update is already in progress'));
   if (job) await launchd.bootout(launchd.UPDATE_LABEL);
-  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
   const id = crypto.randomUUID();
   const queued = { id, stage: 'queued', pid: null, startedAt: new Date().toISOString() };
-  writeJson(STATUS_FILE, queued);
+  writeJson(STATUS_FILE(), queued);
   try {
     const nodeBinDir = path.dirname(resolveNode());
     const updatePath = [...new Set([
@@ -240,14 +243,14 @@ async function startUpdateUnlocked() {
     launchd.writePlist({ Label: launchd.UPDATE_LABEL,
       ProgramArguments: [resolveNode(), __filename, '--worker', id], RunAtLoad: true, ProcessType: 'Background',
       EnvironmentVariables: { NODE_OPTIONS: '', NODE_PATH: '', PATH: updatePath },
-      StandardOutPath: path.join(DATA_DIR, 'npm-update.log'), StandardErrorPath: path.join(DATA_DIR, 'npm-update.err.log'),
-    }, PLIST);
-    launchd.bootstrap(PLIST);
-  } catch (error) { writeJson(STATUS_FILE, { ...queued, stage: 'failed', error: error.message }); throw error; }
+      StandardOutPath: path.join(dataDir(), 'npm-update.log'), StandardErrorPath: path.join(dataDir(), 'npm-update.err.log'),
+    }, PLIST());
+    launchd.bootstrap(PLIST());
+  } catch (error) { writeJson(STATUS_FILE(), { ...queued, stage: 'failed', error: error.message }); throw error; }
   return { started: true, id };
 }
 
-const startUpdate = () => require('./lifecycle-lock.cjs').withLifecycleLock(DATA_DIR, startUpdateUnlocked);
+const startUpdate = () => require('./lifecycle-lock.cjs').withLifecycleLock(dataDir(), startUpdateUnlocked);
 
 if (require.main === module && process.argv[2] === '--worker') void runUpdate(process.argv[3]);
 module.exports = { CHECK_INTERVAL_MS, newerVersion, checkForUpdate, getUpdateInfo, downloadRelease, readUpdateStatus, startUpdate, assertUpdateIdle, assertSetupIdle, verifyServices, runUpdate };

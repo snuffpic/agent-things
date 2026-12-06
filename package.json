@@ -1,6 +1,6 @@
 {
   "name": "agent-things",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "oktamindPlugin": "outputs/oktamind/session-progress",
   "description": "Session task progress and checklists for ChatGPT, Antigravity, Claude Desktop, DeepSeek Harness, and OKtaMind on macOS.",
   "license": "MIT",

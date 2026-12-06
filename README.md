@@ -106,6 +106,7 @@ To force the latest version, run `npx agent-things@latest`.
   - Antigravity: `~/.gemini/antigravity/session-status/manual-state.json`
   - Claude: `~/Library/Application Support/AgentThings/claude/manual-state.json`
   - DeepSeek Harness: `~/Library/Application Support/AgentThings/deepseek/manual-state.json`
+- Every harness gets its own directory from `src/data-dir.cjs`; nothing else in the package hard-codes a host path. Override the whole `AgentThings` root with `AGENT_THINGS_DATA_DIR`, one harness with `AGENT_THINGS_CODEX_DIR` / `AGENT_THINGS_DSH_DIR` / `AGENT_THINGS_CLAUDE_DIR` / `AGENT_THINGS_ANTIGRAVITY_DIR` / `AGENT_THINGS_OKTAMIND_DIR`, or set `AGENT_THINGS_HOST` when embedding the runtime in another entry point. The DeepSeek Harness build resolves to `AgentThings/deepseek` and touches the ChatGPT container only in its Codex build.
 - The plugin has no telemetry and uploads nothing.
 - **Update progress** calls a model through the Codex CLI built into ChatGPT, the Antigravity command line, Claude Code (Haiku), or DeepSeek Harness (`DeepSeek-V4.1-Flash · Low` by default, or the provider/model selected in **Plugins → agent-things-dsh**), and sends the user and assistant text of the session to that model. Raw tool output, reasoning and images are not sent.
 - For desktop Electron apps, the plugin draws its interface through each client's local debugging interface and only accepts loopback addresses; for DeepSeek Harness, it mounts natively inside `dsh` as a Cordis plugin. See [SECURITY.md](SECURITY.md) for details.

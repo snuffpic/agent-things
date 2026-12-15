@@ -180,3 +180,99 @@ test('duplicate submissions share one analysis while another session can finish 
   assert.equal(store.getProgress(other).tasks.length, 1);
   assert.equal(service.active.size, 0);
 });
+
+test('codex resolves client-new-thread sidebar keys via Main World React fiber and guards uninitialized drafts', async t => {
+  const vm = require('node:vm');
+  const { SYNC_CLIENT_THREAD_IDS_EXPR, isClientNewThreadId } = require('../src/harnesses/codex/codex-service.cjs');
+  assert.equal(isClientNewThreadId('local:client-new-thread:85969a31-29c5-4d35-abf7-fd39f342f0dd'), true);
+  assert.equal(isClientNewThreadId('local:01a25e9b-4149-7761-8d51-b3cedbcaee8d'), false);
+
+  // 1. Verify Main World sync expression maps client-new-thread rows to real conversationId and cleans stale attrs.
+  const makeRow = (initialAttrs, fiber) => {
+    const attrs = new Map(Object.entries(initialAttrs));
+    const row = {
+      getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: k => attrs.delete(k),
+      hasAttribute: k => attrs.has(k),
+    };
+    if (fiber) row.__reactFiber$test = fiber;
+    return row;
+  };
+  const realUuid = '01a25e9b-4149-7761-8d51-b3cedbcaee8d';
+  const clientRow = makeRow(
+    { 'data-app-action-sidebar-thread-id': 'local:client-new-thread:85969a31-29c5-4d35-abf7-fd39f342f0dd' },
+    { return: { return: { memoizedProps: { conversationId: realUuid } } } },
+  );
+  const draftRow = makeRow(
+    { 'data-app-action-sidebar-thread-id': 'local:client-new-thread:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' },
+    { return: { memoizedProps: {} } },
+  );
+  const normalRow = makeRow({
+    'data-app-action-sidebar-thread-id': 'local:01a195fd-311c-7483-aa00-7778fd722005',
+    'data-agent-things-thread-id': 'local:stale',
+    'data-agent-things-thread-source': 'local:client-new-thread:old',
+  });
+  const mapped = vm.runInNewContext(SYNC_CLIENT_THREAD_IDS_EXPR, {
+    document: { querySelectorAll: () => [clientRow, draftRow, normalRow] },
+  });
+  assert.deepEqual({ ...mapped }, {
+    'local:client-new-thread:85969a31-29c5-4d35-abf7-fd39f342f0dd': `local:${realUuid}`,
+  });
+  assert.equal(clientRow.getAttribute('data-agent-things-thread-id'), `local:${realUuid}`);
+  assert.equal(clientRow.getAttribute('data-agent-things-thread-source'), 'local:client-new-thread:85969a31-29c5-4d35-abf7-fd39f342f0dd');
+  assert.equal(draftRow.getAttribute('data-agent-things-thread-id'), null);
+  assert.equal(normalRow.getAttribute('data-agent-things-thread-id'), null);
+
+  // 2. Verify codex-harness resolveRowThreadId prevents DOM-recycling mismatch.
+  const harnessCtx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/harnesses/codex/codex-harness.js'), 'utf8'), harnessCtx);
+  const { resolveRowThreadId } = harnessCtx.window.__sessionStatusHarness;
+  assert.equal(resolveRowThreadId(clientRow), `local:${realUuid}`);
+  clientRow.setAttribute('data-app-action-sidebar-thread-id', 'local:client-new-thread:99999999-9999-4999-8999-999999999999');
+  assert.equal(resolveRowThreadId(clientRow), 'local:client-new-thread:99999999-9999-4999-8999-999999999999');
+
+  // 3. Verify CodexService rewrites mapped client-new-thread requests to real UUID and gracefully rejects true drafts.
+  const { store, service } = fixture(t);
+  let analyzedKey = null;
+  service.analysisService = {
+    start(key) {
+      analyzedKey = key;
+      return { promise: Promise.resolve(), runId: 'run-1', actionSequence: 1 };
+    },
+    async stop() {},
+  };
+  const replies = [];
+  service.evaluate = async (_session, expr) => {
+    const match = expr.match(/window\.__codexSessionStatus\.reply\((.*)\)$/s);
+    if (match) replies.push(JSON.parse(match[1]));
+    return { result: { value: null } };
+  };
+  const fakeSession = {
+    request: async (method, params) => {
+      assert.equal(method, 'Runtime.evaluate');
+      assert.equal(params.contextId, undefined);
+      return { result: { value: { 'local:client-new-thread:85969a31-29c5-4d35-abf7-fd39f342f0dd': `local:${realUuid}` } } };
+    },
+  };
+  await service.handleMessage(fakeSession, JSON.stringify({
+    type: 'analyze',
+    requestId: 'req-mapped',
+    key: JSON.stringify(['local', 'local:client-new-thread:85969a31-29c5-4d35-abf7-fd39f342f0dd']),
+  }));
+  assert.equal(analyzedKey, JSON.stringify(['local', `local:${realUuid}`]));
+  assert.equal(replies.at(-1).error, null);
+
+  analyzedKey = null;
+  await service.handleMessage(fakeSession, JSON.stringify({
+    type: 'analyze',
+    requestId: 'req-draft',
+    key: JSON.stringify(['local', 'local:client-new-thread:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']),
+  }));
+  assert.equal(analyzedKey, null);
+  assert.match(replies.at(-1).error, /尚未完成初始化/);
+  assert.deepEqual(
+    await service.projectGit(JSON.stringify(['local', 'local:client-new-thread:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'])),
+    { status: 'unknown', hasRemote: false },
+  );
+});

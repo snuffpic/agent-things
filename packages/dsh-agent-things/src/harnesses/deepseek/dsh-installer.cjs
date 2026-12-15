@@ -278,6 +278,11 @@ function validateBundleDir(bundleDir) {
   }
 }
 
+function isElectronManagedProfileError(error) {
+  const text = `${error?.stderr || ''}\n${error?.stdout || ''}\n${error?.message || ''}`;
+  return /managed exclusively by the Electron application/i.test(text);
+}
+
 function installDshPlugin({
   bundleDir,
   profiles = null,
@@ -295,17 +300,39 @@ function installDshPlugin({
   }
 
   const execEnv = buildDshExecEnv(runtime.nodeBinDir, env, { home });
-  const targetProfiles = Array.isArray(profiles) && profiles.length
+  const explicitProfiles = Array.isArray(profiles) && profiles.length > 0;
+  const targetProfiles = explicitProfiles
     ? profiles
-    : (runtime.profiles.length ? runtime.profiles : ['web']);
+    : (runtime.pluginProfiles.length ? runtime.pluginProfiles : (runtime.profiles.length ? runtime.profiles : ['web']));
   const expectedBundlePath = path.resolve(bundleDir);
   let expectedBundleRealpath = expectedBundlePath;
   try { expectedBundleRealpath = fs.realpathSync(expectedBundlePath); } catch { /* ignore */ }
 
   const installed = [];
+  const skippedProfiles = [];
+  let lastElectronError = null;
   for (const profile of targetProfiles) {
     const profileDir = path.join(runtime.dshHome, 'profiles', profile);
     const pkgPath = path.join(profileDir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const currentPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const currentDep = currentPkg?.dependencies?.[BUNDLE_NAME];
+        const currentHasBundle = Boolean(currentPkg?.dsh?.profile?.bundles?.includes(BUNDLE_NAME));
+        const linkedModule = path.join(profileDir, 'node_modules', BUNDLE_NAME);
+        if (currentHasBundle && typeof currentDep === 'string' && currentDep.startsWith('link:') && fs.existsSync(linkedModule)) {
+          const depTarget = path.resolve(profileDir, currentDep.slice(5));
+          let depReal = depTarget;
+          let modReal = linkedModule;
+          try { depReal = fs.realpathSync(depTarget); } catch { /* ignore */ }
+          try { modReal = fs.realpathSync(linkedModule); } catch { /* ignore */ }
+          if ((depTarget === expectedBundlePath || depReal === expectedBundleRealpath) && modReal === expectedBundleRealpath) {
+            installed.push(profile);
+            continue;
+          }
+        }
+      } catch { /* fall through to CLI registration */ }
+    }
     if (!fs.existsSync(pkgPath)) {
       execFn(runtime.binary, ['--profile', profile, '--dump-config'], {
         env: execEnv,
@@ -315,12 +342,21 @@ function installDshPlugin({
       });
     }
     backupProfilePackage(pkgPath);
-    execFn(runtime.binary, ['plugin', '--profile', profile, 'add', `link:${expectedBundlePath}`], {
-      env: execEnv,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 60000,
-    });
+    try {
+      execFn(runtime.binary, ['plugin', '--profile', profile, 'add', `link:${expectedBundlePath}`], {
+        env: execEnv,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60000,
+      });
+    } catch (error) {
+      if (!explicitProfiles && isElectronManagedProfileError(error)) {
+        skippedProfiles.push(profile);
+        lastElectronError = error;
+        continue;
+      }
+      throw error;
+    }
     const updatedPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const depSpec = updatedPkg?.dependencies?.[BUNDLE_NAME];
     let hasValidDep = false;
@@ -336,7 +372,10 @@ function installDshPlugin({
     }
     installed.push(profile);
   }
-  return { dshHome: runtime.dshHome, binary: runtime.binary, profiles: installed };
+  if (!installed.length && lastElectronError && !skippedProfiles.some(p => runtime.healthyPluginProfiles.includes(p))) {
+    throw lastElectronError;
+  }
+  return { dshHome: runtime.dshHome, binary: runtime.binary, profiles: installed, skippedProfiles };
 }
 
 function uninstallDshPlugin({
@@ -355,6 +394,7 @@ function uninstallDshPlugin({
     if (!fs.existsSync(pkgPath)) continue;
     backupProfilePackage(pkgPath);
     let cliSucceeded = false;
+    let skippedElectronManaged = false;
     if (runtime.binary) {
       try {
         execFn(runtime.binary, ['plugin', '--profile', profile, 'remove', BUNDLE_NAME], {
@@ -364,8 +404,12 @@ function uninstallDshPlugin({
           timeout: 60000,
         });
         cliSucceeded = true;
-      } catch { /* fall back to direct manifest cleanup */ }
+      } catch (error) {
+        if (isElectronManagedProfileError(error)) skippedElectronManaged = true;
+        /* otherwise fall back to direct manifest cleanup */
+      }
     }
+    if (skippedElectronManaged) continue;
     if (!cliSucceeded && fs.existsSync(pkgPath)) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       if (pkg.dependencies) delete pkg.dependencies[BUNDLE_NAME];

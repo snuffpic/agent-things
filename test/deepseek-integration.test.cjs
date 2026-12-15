@@ -148,6 +148,44 @@ test('dsh-installer backs up profile package.json, installs, and cleanly uninsta
   const afterPkg = JSON.parse(fs.readFileSync(webPkg, 'utf8'));
   assert.equal(afterPkg.dependencies[BUNDLE_NAME], undefined);
   assert.equal(afterPkg.dsh.profile.bundles.includes(BUNDLE_NAME), false);
+
+  // Electron-managed desktop profile is skipped without aborting CLI web profile installation
+  const desktopDir = path.join(home, '.dsh/profiles/desktop');
+  const desktopPkg = path.join(desktopDir, 'package.json');
+  fs.mkdirSync(desktopDir, { recursive: true });
+  fs.writeFileSync(desktopPkg, JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }, null, 2));
+  const mixedExec = (bin, args) => {
+    if (bin.endsWith('node') && args[0] === '--version') return 'v24.19.0\n';
+    if (args.includes('--profile') && args[args.indexOf('--profile') + 1] === 'desktop') {
+      throw Object.assign(new Error('profile "desktop" is managed exclusively by the Electron application'), {
+        stderr: 'error: profile "desktop" is managed exclusively by the Electron application\n',
+      });
+    }
+    return fakeExec(bin, args);
+  };
+  const mixedRes = installDshPlugin({ bundleDir, home, env: { HOME: home, PATH: binDir }, execFn: mixedExec });
+  assert.deepEqual(mixedRes.profiles, ['web']);
+  assert.deepEqual(mixedRes.skippedProfiles, ['desktop']);
+
+  // When only Electron-managed desktop already has a healthy plugin, upgrades skip it without forcing untouched web profile
+  fs.writeFileSync(webPkg, JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }, null, 2));
+  fs.writeFileSync(desktopPkg, JSON.stringify({
+    dependencies: { [BUNDLE_NAME]: `link:${bundleDir}` },
+    dsh: { profile: { bundles: [BUNDLE_NAME] } },
+  }, null, 2));
+  const desktopOnlyCalls = [];
+  const desktopOnlyRes = installDshPlugin({
+    bundleDir,
+    home,
+    env: { HOME: home, PATH: binDir },
+    execFn: (bin, args) => {
+      desktopOnlyCalls.push(args);
+      return mixedExec(bin, args);
+    },
+  });
+  assert.deepEqual(desktopOnlyRes.profiles, []);
+  assert.deepEqual(desktopOnlyRes.skippedProfiles, ['desktop']);
+  assert.equal(desktopOnlyCalls.some(args => args.includes('web')), false);
 });
 
 test('packaged DSH bundle activates Host plugin, portable lock, routes, /things command, and Client UI slots', async t => {

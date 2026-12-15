@@ -241,7 +241,7 @@ async function startUpdateUnlocked() {
       '/sbin',
     ])].join(path.delimiter);
     launchd.writePlist({ Label: launchd.UPDATE_LABEL,
-      ProgramArguments: [resolveNode(), __filename, '--worker', id], RunAtLoad: true, ProcessType: 'Background',
+      ProgramArguments: [resolveNode(), __filename, '--worker', id], RunAtLoad: true, ProcessType: 'Standard',
       EnvironmentVariables: { NODE_OPTIONS: '', NODE_PATH: '', PATH: updatePath },
       StandardOutPath: path.join(dataDir(), 'npm-update.log'), StandardErrorPath: path.join(dataDir(), 'npm-update.err.log'),
     }, PLIST());

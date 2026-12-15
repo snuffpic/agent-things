@@ -18,6 +18,43 @@ const { readConfiguredLang, getUi } = require('../../i18n.cjs');
 const BINDING = '__codexSessionStatusSend';
 const HARNESS_FILE = path.join(__dirname, 'codex-harness.js');
 const RENDERER_FILE = path.join(__dirname, '..', '..', 'session-status.js');
+const CLIENT_NEW_THREAD_RE = /^(?:local:)?client-new-thread:/i;
+const isClientNewThreadId = id => typeof id === 'string' && CLIENT_NEW_THREAD_RE.test(id);
+
+const SYNC_CLIENT_THREAD_IDS_EXPR = `(() => {
+  const clientRe = /^(?:local:)?client-new-thread:/i;
+  const uuidRe = /^(?:urn:uuid:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const mapped = {};
+  const rows = document.querySelectorAll('[data-app-action-sidebar-thread-row]');
+  for (const row of rows) {
+    const rawId = row.getAttribute('data-app-action-sidebar-thread-id') || '';
+    if (!clientRe.test(rawId)) {
+      if (row.hasAttribute('data-agent-things-thread-id')) row.removeAttribute('data-agent-things-thread-id');
+      if (row.hasAttribute('data-agent-things-thread-source')) row.removeAttribute('data-agent-things-thread-source');
+      continue;
+    }
+    const fiberKey = Object.keys(row).find(k => k.startsWith('__reactFiber$'));
+    let fiber = fiberKey ? row[fiberKey] : null;
+    let conversationId = null;
+    for (let i = 0; i < 12 && fiber; i++, fiber = fiber.return) {
+      const cid = fiber.memoizedProps?.conversationId;
+      if (typeof cid === 'string' && uuidRe.test(cid) && !clientRe.test(cid)) {
+        conversationId = cid.replace(/^urn:uuid:/i, '');
+        break;
+      }
+    }
+    if (conversationId) {
+      const canonical = (rawId.startsWith('local:') ? 'local:' : '') + conversationId;
+      if (row.getAttribute('data-agent-things-thread-source') !== rawId) row.setAttribute('data-agent-things-thread-source', rawId);
+      if (row.getAttribute('data-agent-things-thread-id') !== canonical) row.setAttribute('data-agent-things-thread-id', canonical);
+      mapped[rawId] = canonical;
+    } else {
+      if (row.hasAttribute('data-agent-things-thread-id')) row.removeAttribute('data-agent-things-thread-id');
+      if (row.hasAttribute('data-agent-things-thread-source')) row.removeAttribute('data-agent-things-thread-source');
+    }
+  }
+  return mapped;
+})()`;
 
 class CodexService {
   constructor({
@@ -84,6 +121,15 @@ class CodexService {
       returnByValue: true,
       awaitPromise: true,
     }, timeoutMs);
+  }
+
+  async syncClientThreadIds(session, timeoutMs = 2000) {
+    if (typeof session?.request !== 'function') return {};
+    const { result } = await session.request('Runtime.evaluate', {
+      expression: SYNC_CLIENT_THREAD_IDS_EXPR,
+      returnByValue: true,
+    }, timeoutMs);
+    return result?.value && typeof result.value === 'object' ? result.value : {};
   }
 
   resource() {
@@ -185,6 +231,7 @@ class CodexService {
         }
       };
       await session.request('Runtime.addBinding', { name: BINDING, executionContextId });
+      await this.syncClientThreadIds(session).catch(() => ({}));
       await this.updateRenderer(session);
       return session;
     } catch (error) {
@@ -196,9 +243,21 @@ class CodexService {
   async handleMessage(session, payload) {
     let message;
     try { message = JSON.parse(payload); } catch { return; }
+    if (message.type === 'resolve-thread-ids') {
+      await this.syncClientThreadIds(session).catch(() => ({}));
+      return;
+    }
     if (typeof message.requestId !== 'string') return;
     let identity;
     try { identity = JSON.parse(message.key); } catch { identity = []; }
+    if (Array.isArray(identity) && isClientNewThreadId(identity[1]) && session) {
+      const mapped = await this.syncClientThreadIds(session).catch(() => ({}));
+      const canonical = mapped[identity[1]];
+      if (canonical && !isClientNewThreadId(canonical)) {
+        identity = [identity[0], canonical];
+        message = { ...message, key: JSON.stringify(identity) };
+      }
+    }
     const context = {
       requestId: message.requestId,
       requestType: message.type,
@@ -286,6 +345,17 @@ class CodexService {
       } else if (message.type === 'locate-source') {
         navigation = await this.navigateSource(message.key, message.source, session);
       } else if (message.type === 'analyze') {
+        const [, rawThreadId] = JSON.parse(message.key);
+        if (isClientNewThreadId(rawThreadId)) {
+          throw progressError(
+            'ANALYSIS_FAILED',
+            lang === 'en'
+              ? 'This thread has not finished initializing yet; send a message and try again'
+              : '当前会话尚未完成初始化，请先发送一条消息后再试',
+            true,
+            lang,
+          );
+        }
         if (!this.analysisService) {
           const { createCodexAnalysis } = require('./codex-analysis.cjs');
           this.analysisService = createCodexAnalysis({
@@ -317,7 +387,7 @@ class CodexService {
     const source = { ...saved, threadId: JSON.parse(key)[1].replace(/^local:/, '') };
     if (!session) {
       for (const candidate of this.sessions.values()) {
-        const { result } = await this.evaluate(candidate, `Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-selected="true"]')).some(row => row.getAttribute('data-app-action-sidebar-thread-id')?.replace(/^local:/, '') === ${JSON.stringify(source.threadId)})`, Math.max(1, deadline - performance.now()));
+        const { result } = await this.evaluate(candidate, `Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-selected="true"]')).some(row => { const raw = row.getAttribute('data-app-action-sidebar-thread-id'); const resolved = row.getAttribute('data-agent-things-thread-source') === raw ? row.getAttribute('data-agent-things-thread-id') : null; return (resolved || raw)?.replace(/^local:/, '') === ${JSON.stringify(source.threadId)}; })`, Math.max(1, deadline - performance.now()));
         if (result.value) { session = candidate; break; }
       }
       session ||= this.sessions.values().next().value;
@@ -333,8 +403,8 @@ class CodexService {
   async projectGit(key, options) {
     const lang = this.currentLang();
     if (!this.store.validKey(key)) throw progressError('INVALID_ARGUMENT', undefined, undefined, lang);
-    const [hostId] = JSON.parse(key);
-    if (hostId !== 'local') return { status: 'unknown', hasRemote: false };
+    const [hostId, rawThreadId] = JSON.parse(key);
+    if (hostId !== 'local' || isClientNewThreadId(rawThreadId)) return { status: 'unknown', hasRemote: false };
     try { return await this.progressContext.projectGit(key, options); }
     catch (error) { if (options?.signal?.aborted) throw options.signal.reason; return { status: 'unknown', hasRemote: false }; }
   }
@@ -354,7 +424,12 @@ class CodexService {
       const harness = window.__sessionStatusHarness;
       if (harness?.locate) {
         const dummyMsg = { textContent: '', status: '' };
-        await harness.locate({ entry: { threadId: 'local:' + source.threadId, row: Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-row]')).find(row => row.getAttribute('data-app-action-sidebar-thread-id')?.replace(/^local:/, '') === source.threadId) || document.body }, source, analysisMessage: dummyMsg });
+        const matchRow = row => {
+          const raw = row.getAttribute('data-app-action-sidebar-thread-id');
+          const resolved = row.getAttribute('data-agent-things-thread-source') === raw ? row.getAttribute('data-agent-things-thread-id') : null;
+          return (resolved || raw)?.replace(/^local:/, '') === source.threadId;
+        };
+        await harness.locate({ entry: { threadId: 'local:' + source.threadId, row: Array.from(document.querySelectorAll('[data-app-action-sidebar-thread-row]')).find(matchRow) || document.body }, source, analysisMessage: dummyMsg });
         if (dummyMsg.status !== 'located' && dummyMsg.textContent !== ${JSON.stringify(locatedLabel)}) return { status: 'not_found', message: dummyMsg.textContent || ${JSON.stringify(notFoundLabel)} };
         return { status: 'located', message: dummyMsg.textContent || ${JSON.stringify(locatedLabel)} };
       }
@@ -420,6 +495,7 @@ class CodexService {
         const existing = this.sessions.get(target.id);
         if (existing) {
           try {
+            await this.syncClientThreadIds(existing).catch(() => ({}));
             await this.updateRenderer(existing);
             continue;
           } catch { /* Navigation can replace context */ }
@@ -499,4 +575,4 @@ async function attachmentStatus(port = CDP_PORT) {
   };
 }
 
-module.exports = { CodexService, BINDING, attachmentStatus };
+module.exports = { CodexService, BINDING, attachmentStatus, isClientNewThreadId, SYNC_CLIENT_THREAD_IDS_EXPR };

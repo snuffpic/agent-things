@@ -103,3 +103,21 @@ test('prepareStartup stages custom autostart files cleanly with or without copyi
   });
   assert.equal(fs.readFileSync(customAutostart, 'utf8'), overridden);
 });
+
+test('state-file-lock covers Gatekeeper first-run latency and prefers a verified installed bridge', t => {
+  const { CLAIM_LOCK_TIMEOUT_MS, resolveLockBridge, tryAcquirePidLock } = require('../src/state-file-lock.cjs');
+  assert.ok(CLAIM_LOCK_TIMEOUT_MS >= 5000);
+  const directory = temporary(t);
+  const lockFile = path.join(directory, 'installation.lock');
+  const bundled = verifyBridgeBundle(root);
+  const installed = path.join(directory, 'bridge');
+  fs.copyFileSync(bundled, installed);
+  fs.chmodSync(installed, 0o755);
+  assert.equal(resolveLockBridge(lockFile), installed);
+  assert.equal(tryAcquirePidLock(lockFile), true);
+  fs.unlinkSync(lockFile);
+
+  // A tampered sibling bridge must never be reused.
+  fs.appendFileSync(installed, 'tampered');
+  assert.notEqual(resolveLockBridge(lockFile), installed);
+});

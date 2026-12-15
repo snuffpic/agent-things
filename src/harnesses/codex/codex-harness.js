@@ -6,13 +6,30 @@
     const ui = p?.forLang ? p.forLang(lang) : null;
     return ui?.strings?.[key] ?? p?.strings?.[key] ?? fallback;
   };
+  const CLIENT_NEW_THREAD_RE = /^(?:local:)?client-new-thread:/i;
+  const isClientNewThreadId = id => typeof id === 'string' && CLIENT_NEW_THREAD_RE.test(id);
+  const resolveRowThreadId = row => {
+    const rawId = row?.getAttribute?.('data-app-action-sidebar-thread-id');
+    if (!rawId) return null;
+    const resolved = row.getAttribute('data-agent-things-thread-id');
+    if (resolved && !isClientNewThreadId(resolved) && row.getAttribute('data-agent-things-thread-source') === rawId) {
+      return resolved;
+    }
+    return rawId;
+  };
+  let lastResolveRequestAt = 0;
+
   const codexHarness = {
     globalName: '__codexSessionStatus',
     createLocalCards: options => createCodexLocalCards(options),
     supportsRequestCancellation: true,
+    isClientNewThreadId,
+    resolveRowThreadId,
     attributeFilter: [
       'data-app-action-sidebar-thread-selected',
       'data-app-action-sidebar-thread-id',
+      'data-agent-things-thread-id',
+      'data-agent-things-thread-source',
       'data-app-action-sidebar-thread-host-id',
       'data-app-action-sidebar-thread-title',
       'data-app-action-sidebar-thread-kind',
@@ -36,9 +53,12 @@
 
     reconcile({ mounted, unmount, attachHost, paint, paintVisibility, openPanel, closePanel, isPanelBusy, isPanelEntry }) {
       for (const entry of mounted.values()) {
+        const currentThreadId = resolveRowThreadId(entry.row);
+        const idChanged = currentThreadId !== entry.threadId;
+        if (idChanged && isPanelEntry(entry) && isPanelBusy()) continue;
         if (!entry.row.isConnected ||
             !entry.host.isConnected ||
-            entry.row.getAttribute('data-app-action-sidebar-thread-id') !== entry.threadId ||
+            idChanged ||
             entry.row.getAttribute('data-app-action-sidebar-thread-host-id') !== entry.rawHost) {
           if (entry.slot?.classList.contains('status-slot-injected')) {
             entry.slot.remove();
@@ -48,12 +68,14 @@
       }
 
       // 支持匹配全部侧边栏会话项（包括项目列表项与近期普通会话项）
+      let needsClientIdResolve = false;
       const rows = document.querySelectorAll('[data-app-action-sidebar-thread-row]');
       for (const row of rows) {
         const kind = row.getAttribute('data-app-action-sidebar-thread-kind');
         if (kind !== 'local' && kind !== 'remote') continue;
-        const threadId = row.getAttribute('data-app-action-sidebar-thread-id');
+        const threadId = resolveRowThreadId(row);
         if (!threadId) continue;
+        if (isClientNewThreadId(threadId)) needsClientIdResolve = true;
 
         const titleNode = row.querySelector('[data-thread-title]');
         const title = row.getAttribute('data-app-action-sidebar-thread-title') || titleNode?.textContent?.trim() || getUiText('fallbackThreadTitle', '会话');
@@ -116,6 +138,11 @@
           else { closePanel(); openPanel(entry); }
         };
       }
+
+      if (needsClientIdResolve && Date.now() - lastResolveRequestAt >= 400) {
+        lastResolveRequestAt = Date.now();
+        codexHarness.send(JSON.stringify({ type: 'resolve-thread-ids', requestId: 'resolve:' + lastResolveRequestAt }));
+      }
     },
 
     async locate({ entry, source, analysisMessage }) {
@@ -140,7 +167,7 @@
         isCurrent = row.getAttribute('data-app-action-sidebar-thread-selected') === 'true' ||
           [...document.querySelectorAll('[data-app-action-sidebar-thread-row]')].some(r =>
             r.getAttribute('data-app-action-sidebar-thread-selected') === 'true' &&
-            r.getAttribute('data-app-action-sidebar-thread-id') === targetThreadId);
+            (resolveRowThreadId(r) === targetThreadId || r.getAttribute('data-app-action-sidebar-thread-id') === targetThreadId));
         if (isCurrent) break;
         await new Promise(resolve => setTimeout(resolve, 80));
       }

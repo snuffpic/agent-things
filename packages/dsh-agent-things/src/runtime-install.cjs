@@ -609,15 +609,28 @@ function prepareStartup(source, directory, {
 } = {}) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (copyBridge) {
+    const sourceBridge = verifyBridgeBundle(source);
     const bridge = path.join(directory, 'bridge');
-    const temporary = `${bridge}.building`;
-    try {
-      fs.copyFileSync(verifyBridgeBundle(source), temporary);
-      fs.chmodSync(temporary, 0o755);
-      const version = JSON.parse(execFileSync(temporary, ['version'], { encoding: 'utf8', stdio: 'pipe', timeout: 5000 }));
-      if (version.protocol !== 1) throw new Error('启动桥协议不匹配，请重新获取安装包');
-      fs.renameSync(temporary, bridge);
-    } finally { fs.rmSync(temporary, { force: true }); }
+    const sourceBytes = fs.readFileSync(sourceBridge);
+    let reused = false;
+    if (fs.existsSync(bridge)) {
+      try {
+        if ((fs.statSync(bridge).mode & 0o777) === 0o755 && fs.readFileSync(bridge).equals(sourceBytes)) {
+          const version = JSON.parse(execFileSync(bridge, ['version'], { encoding: 'utf8', stdio: 'pipe', timeout: 10000 }));
+          if (version.protocol === 1) reused = true;
+        }
+      } catch { reused = false; }
+    }
+    if (!reused) {
+      const temporary = `${bridge}.building`;
+      try {
+        fs.copyFileSync(sourceBridge, temporary);
+        fs.chmodSync(temporary, 0o755);
+        const version = JSON.parse(execFileSync(temporary, ['version'], { encoding: 'utf8', stdio: 'pipe', timeout: 10000 }));
+        if (version.protocol !== 1) throw new Error('启动桥协议不匹配，请重新获取安装包');
+        fs.renameSync(temporary, bridge);
+      } finally { fs.rmSync(temporary, { force: true }); }
+    }
   }
   if (autostartFile && !fs.existsSync(autostartFile)) {
     fs.mkdirSync(path.dirname(autostartFile), { recursive: true, mode: 0o700 });

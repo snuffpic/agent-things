@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.2 (2026-12-15)
+
+- **ChatGPT: sidebar rings for brand-new threads**: new ChatGPT sidebar rows expose a temporary `client-new-thread:` id while the real conversation UUID lives only in the row's React fiber, so rings/cards could bind to the wrong thread, analyze or source-locate failed. The Codex service now resolves the real `conversationId` from the fiber (Main World `Runtime.evaluate`), stores it on the row (`data-agent-things-thread-id` / `-source`), reconciles when it appears, rewrites pending requests to the UUID, and returns a clear “send a message first” error for truly uninitialized drafts. `projectGit`, `navigateSource` and `locate` also resolve the mapped id.
+- **DSH installer tolerates Electron-managed profiles**: `dsh plugin add` fails with “managed exclusively by the Electron application” for DSH Desktop profiles. The installer now skips already-registered healthy `link:` profiles, recognises that error and reports `skippedProfiles` instead of aborting the remaining profiles, and only throws when nothing installed and no healthy profile exists. Uninstall also skips Electron-managed profiles.
+- **Startup bridge reuse & first-run timeout**: freshly extracted bridge binaries can hit Gatekeeper/XProtect latency on first execution. `prepareStartup` reuses an existing byte-identical, executable, protocol-valid bridge instead of rewriting it each time (timeouts raised to 10s); the state-file lock prefers a hash-matching installed bridge copy and allows a 10 s claim timeout; the launchd update worker runs with `ProcessType: Standard`.
+
+---
+
+- **ChatGPT：新建会话也能显示进度环**：ChatGPT 新侧栏行给未初始化的会话的是临时 ID `client-new-thread:`，真实会话 UUID 只在行的 React fiber 里，导致进度环/卡片可能绑错会话，分析或来源定位失败。Codex 服务现在通过主世界 `Runtime.evaluate` 从 fiber 解析真实 `conversationId`，写到行的 `data-agent-things-thread-id` / `-source` 属性并在出现变化时重新对账，把请求里的临时 ID 改写成 UUID；对确实还没初始化的草稿给出明确的“请先发送一条消息”提示。`projectGit`、`navigateSource`、`locate` 同样使用映射后的 ID。
+- **DSH 安装器兼容 Electron 托管的 profile**：对 DSH Desktop 的 profile，`dsh plugin add` 会报 “managed exclusively by the Electron application”。安装器现在会跳过已注册且健康的 `link:` profile，识别该错误并记录 `skippedProfiles` 而不是让其余 profile 安装中止，只有在所有 profile 都失败且没有健康实例时才抛出。卸载时同样跳过 Electron 托管 profile。
+- **启动桥复用与首次运行超时**：新解压的桥二进制首次执行可能受 Gatekeeper/XProtect 扫描影响。`prepareStartup` 对内容一致、可执行且协议校验通过的已有桥直接复用（超时提升到 10 秒）；文件锁优先复用与捆绑桥哈希一致的已安装桥，claim 超时 10000ms；launchd 更新任务改为 `ProcessType: Standard`。
+
 ## 1.5.1 (2026-12-15)
 
 - **DeepSeek Harness: failed analyses show a readable reason instead of `[object Object]`**: the shared session view exposes `analysis.error` as `{ code, message, retryable }`, but the DSH host forwarded it to the sidebar as `sidebarSession.analysisStatus.error` and the sidebar concatenated it into a string. The host now flattens it to a display-ready string, and the sidebar / Antigravity card tolerate object, string and empty errors.

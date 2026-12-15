@@ -24,7 +24,13 @@ function createCodexLocalCards({ mount, send, snapshot, restored }) {
     if (composers.length !== 1 || rows.length !== 1 || contents.length !== 1) return null;
     const row = rows[0], kind = row.getAttribute('data-app-action-sidebar-thread-kind');
     if (!['local', 'remote'].includes(kind)) return null;
-    const id = row.getAttribute('data-app-action-sidebar-thread-id');
+    const id = window.__sessionStatusHarness?.resolveRowThreadId?.(row) || (() => {
+      const rawId = row.getAttribute('data-app-action-sidebar-thread-id');
+      if (!rawId) return null;
+      const resolved = row.getAttribute('data-agent-things-thread-id');
+      if (resolved && !/^(?:local:)?client-new-thread:/i.test(resolved) && row.getAttribute('data-agent-things-thread-source') === rawId) return resolved;
+      return rawId;
+    })();
     if (!id) return null;
     return { composer: composers[0], content: contents[0], theme: theme(row), key: JSON.stringify([row.getAttribute('data-app-action-sidebar-thread-host-id') || (kind === 'remote' ? 'cloud' : 'local'), id]),
       title: row.getAttribute('data-app-action-sidebar-thread-title') || getFallbackTitle() };
@@ -83,7 +89,7 @@ function createCodexLocalCards({ mount, send, snapshot, restored }) {
   document.addEventListener('click', consume, true);
   const observer = new MutationObserver(reconcile);
   observer.observe(document.body, { childList: true, subtree: true, attributes: true,
-    attributeFilter: ['data-app-action-sidebar-thread-selected', 'data-app-action-sidebar-thread-id', 'hidden', 'class', 'data-theme', 'data-color-mode'] });
+    attributeFilter: ['data-app-action-sidebar-thread-selected', 'data-app-action-sidebar-thread-id', 'data-agent-things-thread-id', 'data-agent-things-thread-source', 'hidden', 'class', 'data-theme', 'data-color-mode'] });
   reconcile();
   return {
     receive(value) { active?.api.receive(value); },

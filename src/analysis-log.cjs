@@ -59,4 +59,44 @@ function createAnalysisLog(file, { maxBytes = 2 * 1024 * 1024, backups = 3 } = {
   };
 }
 
-module.exports = { createAnalysisLog, diagnosticFields };
+
+// Raw analysis errors are kept in a separate local file (0600, rotated, bounded) so the model
+// failure can be diagnosed after the fact. The metadata-only analysis.jsonl stays unchanged.
+function redactErrorText(value, maxLength = 4000) {
+  let text = String(value == null ? '' : value);
+  text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+  text = text.replace(/((?:api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',;}]+/gi, '$1[REDACTED]');
+  if (text.length > maxLength) text = text.slice(0, maxLength) + '…';
+  return text;
+}
+
+function createErrorDetailLog(file, { maxBytes = 512 * 1024, backups = 2 } = {}) {
+  let warned = false;
+  return (fields = {}) => {
+    const entry = { time: new Date().toISOString(), processId: process.pid };
+    for (const key of ['event', 'runId', 'threadId', 'actionSequence', 'code', 'status', 'causeCode', 'diagnostic', 'model']) {
+      const value = fields[key];
+      if (typeof value === 'string') entry[key] = redactErrorText(value, 200);
+      else if (typeof value === 'number' && Number.isFinite(value)) entry[key] = value;
+    }
+    if (fields.message !== undefined) entry.message = redactErrorText(fields.message, 4000);
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const line = JSON.stringify(entry) + '\n';
+      if (fs.existsSync(file) && fs.statSync(file).size + Buffer.byteLength(line) > maxBytes) {
+        for (let i = backups; i >= 1; i--) {
+          const from = i === 1 ? file : `${file}.${i - 1}`;
+          const to = `${file}.${i}`;
+          if (fs.existsSync(to)) fs.unlinkSync(to);
+          if (fs.existsSync(from)) fs.renameSync(from, to);
+        }
+      }
+      fs.appendFileSync(file, line, { mode: 0o600 });
+      fs.chmodSync(file, 0o600);
+    } catch (error) {
+      if (!warned) { warned = true; console.error(`分析错误明细日志写入失败（${diagnosticFields(error).systemCode || 'UNKNOWN'}）`); }
+    }
+  };
+}
+
+module.exports = { createAnalysisLog, createErrorDetailLog, redactErrorText, diagnosticFields };

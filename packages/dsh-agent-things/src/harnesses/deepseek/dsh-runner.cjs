@@ -40,6 +40,27 @@ function diagnosticHint(text, lang = readConfiguredLang()) {
   if (/json|syntaxerror|类型不符合|缺失|未允许字段|invalid type|missing|not allowed/i.test(raw)) {
     return en ? 'Model output did not match the expected JSON task schema' : '模型返回内容不符合任务分析 JSON 结构';
   }
+  if (/\b(EMPTY_RESPONSE|empty response)\b|no content blocks/i.test(raw)) {
+    return en ? 'The model returned an empty response (no content); retry the analysis' : '模型返回了空响应（未产出任何内容），可重试分析';
+  }
+  if (/\bCONTENT_REFUSED\b|content_filter|content refused/i.test(raw)) {
+    return en ? 'The model refused to answer this request' : '模型拒绝了本次分析请求';
+  }
+  if (/\bINVALID_PREPARED_CALL\b/.test(raw)) {
+    return en ? 'The model call was rejected as invalid; update Agent Things and retry' : '模型调用参数被宿主拒绝，请更新 Agent Things 后重试';
+  }
+  if (/\bACCOUNT_SIGN_IN_REQUIRED\b|\bACCOUNT_TOKEN_INVALID\b|\bINVALID_CREDENTIAL\b|\bMISSING_CREDENTIAL\b/i.test(raw)) {
+    return en ? 'Authentication failed; check the provider API key and account access in DeepSeek Harness' : '模型认证失败，请检查 DeepSeek Harness 设置中的 API Key 与权限';
+  }
+  if (/\bACCOUNT_QUOTA\b|\bQUOTA\b|\bRATE_LIMIT\b/i.test(raw)) {
+    return en ? 'Model API rate limit or quota reached' : '模型 API 请求达到速率或配额限制';
+  }
+  if (/\bMODEL_UNSUPPORTED\b|\bUNKNOWN_MODEL\b/i.test(raw)) {
+    return en ? 'Selected model is unavailable or unsupported by this provider' : '当前选择的模型不可用或不受该服务商支持';
+  }
+  if (/\bCONTEXT_WINDOW_EXCEEDED\b/i.test(raw)) {
+    return en ? 'Conversation batch exceeds the model context limit' : '输入内容超过模型上下文长度限制';
+  }
   const status = raw.match(/\b(?:http(?: status)?|status(?: code)?)[:= ]+(\d{3})\b/i);
   if (status) {
     return en ? `Provider returned HTTP ${status[1]}` : `模型服务商返回 HTTP ${status[1]}`;
@@ -669,6 +690,7 @@ async function runDshAnalysis({
   sessionId,
   maxTokens,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  rawErrorLog = null,
 }) {
   const en = lang === 'en';
   if (signal?.aborted) {
@@ -780,7 +802,22 @@ async function runDshAnalysis({
     const rawMessage = timedOut
       ? (en ? 'DeepSeek Harness analysis request timed out' : 'DeepSeek Harness 分析请求超时')
       : String(error?.message || error || '');
-    emit('model.output.failed', diagnosticFields(rawMessage));
+    const failure = diagnosticFields(`${rawMessage} ${error?.code || ''} ${error?.status != null ? `HTTP ${error.status}` : ''}`);
+    emit('model.output.failed', failure);
+    if (typeof rawErrorLog === 'function') {
+      try {
+        rawErrorLog({
+          event: 'model.output.failed',
+          threadId: sessionId || undefined,
+          model: modelLabel,
+          diagnostic: failure.diagnostic,
+          code: error?.code || error?.cause?.code || undefined,
+          status: error?.status ?? error?.cause?.status ?? undefined,
+          causeCode: error?.cause?.code || error?.cause?.cause?.code || undefined,
+          message: rawMessage,
+        });
+      } catch { /* diagnostics must never break the analysis flow */ }
+    }
     if (signal?.aborted) {
       throw signal.reason instanceof Error ? signal.reason : new Error(en ? 'Analysis aborted' : '分析已中断');
     }

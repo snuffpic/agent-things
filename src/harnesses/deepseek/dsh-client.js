@@ -626,7 +626,16 @@ function createDshBridge(ctx) {
     details.set(sessionId, data);
     if (data.snapshot) applyUiSnapshot(data.snapshot);
     const rev = data.revision ?? summary.revision;
-    if (data.record?.state || data.analyzing || data.timeline?.latestStatus === 'failed') {
+    const analysisEvents = (Array.isArray(data.timeline) ? data.timeline : [])
+      .filter(item => item && item.source === 'analysis');
+    const latestAnalysis = analysisEvents.length ? analysisEvents[analysisEvents.length - 1] : null;
+    const sidebarAnalysis = data.sidebarSession?.analysisStatus && typeof data.sidebarSession.analysisStatus === 'object'
+      ? data.sidebarSession.analysisStatus : null;
+    const latestStatus = sidebarAnalysis?.status || latestAnalysis?.status || null;
+    const latestStage = sidebarAnalysis?.stage ?? latestAnalysis?.stage ?? null;
+    const latestError = latestStatus === 'failed'
+      ? (sidebarAnalysis?.error || latestAnalysis?.error || null) : null;
+    if (data.record?.state || data.analyzing || latestStatus === 'failed') {
       summary = {
         ...summary,
         revision: Math.max(summary.revision || 0, rev || 0),
@@ -640,9 +649,9 @@ function createDshBridge(ctx) {
             progress: data.record?.progress ?? null,
             note: data.record?.note ? String(data.record.note).slice(0, 240) : '',
             analyzing: Boolean(data.analyzing),
-            analysisStatus: data.analyzing ? 'pending' : (data.timeline?.latestStatus || null),
-            analysisStage: data.timeline?.stage || null,
-            analysisError: data.timeline?.latestError || null,
+            analysisStatus: data.analyzing ? 'pending' : latestStatus,
+            analysisStage: latestStage,
+            analysisError: latestError,
             tasksSummary: data.analysis?.ledger ? {
               total: data.analysis.ledger.totalTasks ?? data.analysis.ledger.tasks?.length ?? 0,
               done: data.analysis.ledger.completedTasks ?? (data.analysis.ledger.tasks?.filter(t => t.status === 'done').length || 0),

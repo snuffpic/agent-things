@@ -1899,6 +1899,13 @@
 
     let feedbackTimerId = null;
 
+    function describeAnalysisError(error) {
+      if (error == null) return '';
+      if (typeof error === 'string') return error;
+      if (typeof error === 'object') return String(error.message || error.code || '');
+      return String(error);
+    }
+
     function showFeedback(msg, isError = false) {
       const el = document.getElementById('feedbackMsg');
       if (!el) return;
@@ -2093,7 +2100,7 @@
           btnAnalyze.disabled = ['waiting', 'installing'].includes(currentUpdateInfo?.update?.stage);
           btnAnalyze.textContent = str('btnUpdate');
           if (analysisStatus?.status === 'failed') {
-            showFeedback(str('analysisNotDonePrefix') + (analysisStatus.error || str('analysisAbnormal')), true);
+            showFeedback(str('analysisNotDonePrefix') + (describeAnalysisError(analysisStatus.error) || str('analysisAbnormal')), true);
           }
         }
       }

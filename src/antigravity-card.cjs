@@ -1662,6 +1662,13 @@ function renderAntigravityCardHtml({
       }
     }
 
+    function describeAnalysisError(error) {
+      if (error == null) return '';
+      if (typeof error === 'string') return error;
+      if (typeof error === 'object') return String(error.message || error.code || '');
+      return String(error);
+    }
+
     function showFeedback(msg, isError = false) {
       const el = document.getElementById('feedbackMsg');
       if (!el) return;
@@ -2060,7 +2067,7 @@ function renderAntigravityCardHtml({
           btnAnalyze.disabled = ['waiting', 'installing'].includes(currentUpdateInfo?.update?.stage);
           btnAnalyze.textContent = i18n.btnUpdate;
           if (analysisStatus?.status === 'failed') {
-            showFeedback(i18n.analysisNotDonePrefix + (analysisStatus.error || i18n.analysisAbnormal), true);
+            showFeedback(i18n.analysisNotDonePrefix + (describeAnalysisError(analysisStatus.error) || i18n.analysisAbnormal), true);
           }
         }
       }

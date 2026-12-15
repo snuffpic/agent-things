@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.1 (2026-12-15)
+
+- **DeepSeek Harness: failed analyses show a readable reason instead of `[object Object]`**: the shared session view exposes `analysis.error` as `{ code, message, retryable }`, but the DSH host forwarded it to the sidebar as `sidebarSession.analysisStatus.error` and the sidebar concatenated it into a string. The host now flattens it to a display-ready string, and the sidebar / Antigravity card tolerate object, string and empty errors.
+- **DSH session summary and rings read the timeline correctly**: `timelineSummary` is an array, but the DSH host's `buildSessionSummaryItem` / `sessionPayload` and the web client's `applyDetailPayload` looked for `.pending` / `.latestStatus` / `.latestError` / `.stage` on it, so failed or running analyses were invisible in the summary. They now derive status, stage, error and timestamps from the last `source === 'analysis'` timeline entry.
+- **Raw model failures are captured locally**: DSH analysis failures now write the original model error message, code and HTTP status to `<AgentThings data dir>/analysis-errors.log` (0600, rotated, credential-redacted) so a generic “check model configuration and network” hint can be diagnosed. Common DSH LLM error codes (`EMPTY_RESPONSE`, `ACCOUNT_SIGN_IN_REQUIRED`, `ACCOUNT_QUOTA`, `MODEL_UNSUPPORTED`, `CONTEXT_WINDOW_EXCEEDED`, …) now map to specific hints.
+
+---
+
+- **DeepSeek Harness：分析失败时显示可读原因，不再出现 `[object Object]`**：共享会话视图把 `analysis.error` 暴露为 `{ code, message, retryable }` 对象，但 DSH 宿主把它原样放进侧栏的 `analysisStatus.error`，侧栏又直接拼接进字符串。宿主现在将其压平为可直接显示的字符串；侧栏和 Antigravity 卡片同时兼容对象、字符串与空错误。
+- **DSH 会话摘要与进度环正确读取时间线**：`timelineSummary` 实际是数组，而 DSH 宿主的 `buildSessionSummaryItem` / `sessionPayload` 以及 Web 客户端的 `applyDetailPayload` 却在它上面读取 `.pending` / `.latestStatus` / `.latestError` / `.stage`，导致失败或进行中的分析在摘要里不可见。现在改为从最后一条 `source === 'analysis'` 的时间线条目推导状态、阶段、错误与时间戳。
+- **原始模型失败记录到本地**：DSH 分析失败时把模型原始错误消息、错误码与 HTTP 状态写入 `<AgentThings 数据目录>/analysis-errors.log`（0600、自动轮转、凭据脱敏），便于排查笼统的“请检查模型配置与网络连接”提示。常见 DSH LLM 错误码（`EMPTY_RESPONSE`、`ACCOUNT_SIGN_IN_REQUIRED`、`ACCOUNT_QUOTA`、`MODEL_UNSUPPORTED`、`CONTEXT_WINDOW_EXCEEDED` 等）现在会映射到更具体的提示。
+
 ## 1.5.0 (2026-12-06)
 
 - **DeepSeek Harness: the row's running indicator no longer fights the ring**: `SessionNodeItem` renders `showStatus ? <SessionStatusDots/> : renderSlot('sidebar.session.row.leading')`, so while a Session is running the leading slot does not exist at all. The reconciler now falls back to the row's always-present leading cell, hides the host's `ongoing` dot and shows the ring there, and replaces the timestamp with a 14px clone of that dot.

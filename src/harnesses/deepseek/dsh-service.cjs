@@ -10,7 +10,7 @@ const { ManualStatusStore } = require('../../manual-status-store.cjs');
 const { AnalysisService } = require('../../analysis-service.cjs');
 const { sessionView } = require('../../session-view.cjs');
 const { callProgressTool } = require('../../progress-tools.cjs');
-const { createAnalysisLog } = require('../../analysis-log.cjs');
+const { createAnalysisLog, createErrorDetailLog } = require('../../analysis-log.cjs');
 const { inspectGit, requireGitRemote } = require('../../analysis-git.cjs');
 const { normalizeProjectPath } = require('../../project-path.cjs');
 const { progressError, errorDetails } = require('../../progress-error.cjs');
@@ -29,6 +29,46 @@ const {
 const API_PREFIX = '/api/agent-things';
 const EXTERNAL_IMPORT_PREFIX_RE = /^\s*(?:\[external_agent_tool_|<EXTERNAL SESSION IMPORTED>)/;
 const MAX_SESSION_CACHE_ENTRIES = 200;
+
+// projection.timelineSummary is a chronological array of raw timeline items. Derive the
+// analysis state from the last analysis item instead of reading object fields that do not exist.
+function analysisTimelineInfo(timeline) {
+  const events = (Array.isArray(timeline) ? timeline : []).filter(item => item && item.source === 'analysis');
+  const latest = events.length ? events[events.length - 1] : null;
+  return {
+    pending: events.some(item => item.status === 'pending'),
+    status: latest?.status || null,
+    stage: latest?.stage || null,
+    error: latest?.status === 'failed' ? String(latest.error || '') : null,
+    requestedAt: latest?.requestedAt ?? null,
+    finishedAt: latest?.finishedAt ?? null,
+    actionSequence: latest?.actionSequence ?? null,
+  };
+}
+
+// The sidebar prints analysisStatus.error as text. The shared session view carries a public
+// error object ({ code, message, retryable }), so hand the sidebar a flat, display-ready view.
+function sidebarAnalysisStatus(viewAnalysis, timeline) {
+  const info = analysisTimelineInfo(timeline);
+  const status = viewAnalysis?.status && viewAnalysis.status !== 'idle'
+    ? viewAnalysis.status
+    : (info.status || 'idle');
+  let error = null;
+  if (status === 'failed') {
+    const viewError = viewAnalysis?.error;
+    error = (info.status === 'failed' && info.error)
+      || (typeof viewError === 'string' ? viewError : '')
+      || (typeof viewError?.message === 'string' ? viewError.message : '')
+      || '';
+  }
+  return {
+    ...viewAnalysis,
+    status,
+    stage: viewAnalysis?.stage ?? info.stage ?? null,
+    error,
+    ...(info.finishedAt ? { finishedAt: info.finishedAt } : {}),
+  };
+}
 
 function setBoundedMapEntry(map, key, value, limit = MAX_SESSION_CACHE_ENTRIES) {
   if (!(map instanceof Map) || key == null) return value;
@@ -176,6 +216,7 @@ class DshService {
     this.sessionCwds = new Map();
     this.latestSnapshots = new Map();
     this.analysisLog = createAnalysisLog(this.logFile);
+    this.rawErrorLog = createErrorDetailLog(path.join(path.dirname(this.stateFile), 'analysis-errors.log'));
     this.bridgeServer = null;
     this.bridgeCredentials = null;
 
@@ -221,6 +262,7 @@ class DshService {
           sessionRoute,
           analysisConfig,
           analysisConfigFile: this.analysisConfigFile,
+          rawErrorLog: this.rawErrorLog,
         });
       },
     });
@@ -473,12 +515,13 @@ class DshService {
   buildSessionSummaryItem(key, sessionId, lang = this.currentLang()) {
     const projection = this.store.readSessionProjection(key);
     const rec = projection.record;
-    if (!rec && !projection.timelineSummary?.pending && projection.timelineSummary?.latestStatus !== 'failed') {
+    const summaryAnalysis = analysisTimelineInfo(projection.timelineSummary);
+    if (!rec && !summaryAnalysis.pending && summaryAnalysis.status !== 'failed') {
       return null;
     }
     const ledger = projection.analysis?.ledger || null;
-    const analyzing = Boolean(projection.timelineSummary?.pending || this.findActiveJob(key));
-    if (!rec?.state && !analyzing && projection.timelineSummary?.latestStatus !== 'failed') {
+    const analyzing = Boolean(summaryAnalysis.pending || this.findActiveJob(key));
+    if (!rec?.state && !analyzing && summaryAnalysis.status !== 'failed') {
       return null;
     }
     return {
@@ -498,9 +541,9 @@ class DshService {
         basis: ledger.basis || 'count',
       } : null,
       analyzing,
-      analysisStatus: analyzing ? 'pending' : (projection.timelineSummary?.latestStatus || null),
-      analysisStage: projection.timelineSummary?.stage || null,
-      analysisError: projection.timelineSummary?.latestError || null,
+      analysisStatus: analyzing ? 'pending' : summaryAnalysis.status,
+      analysisStage: summaryAnalysis.stage,
+      analysisError: summaryAnalysis.error,
     };
   }
 
@@ -628,13 +671,16 @@ class DshService {
     const progress = typeof projection.record?.progress === 'number'
       ? projection.record.progress
       : (typeof analysis?.ledger?.percent === 'number' ? analysis.ledger.percent : null);
-    const analyzingNow = Boolean(projection.timelineSummary?.pending || this.findActiveJob(key));
+    const timelineInfo = analysisTimelineInfo(projection.timelineSummary);
+    const analyzingNow = Boolean(timelineInfo.pending || this.findActiveJob(key));
     const sessionTitle = this.deriveSessionTitle(sessionId, cachedSnap);
     const sidebarUpdatedAt = projection.record?.updatedAt
       || projection.analysis?.completedAt
-      || projection.timelineSummary?.requestedAt
+      || timelineInfo.finishedAt
+      || timelineInfo.requestedAt
       || null;
-    const sidebarSession = (projection.record?.state || projection.analysis || analyzingNow || projection.timelineSummary?.latestStatus === 'failed')
+    const sidebarAnalysis = sidebarAnalysisStatus(view.analysis, projection.timelineSummary);
+    const sidebarSession = (projection.record?.state || projection.analysis || analyzingNow || timelineInfo.status === 'failed')
       ? {
           conversationId: sessionId,
           key,
@@ -651,7 +697,7 @@ class DshService {
           revision: projection.revision || 0,
           updatedAt: sidebarUpdatedAt,
           analyzing: analyzingNow,
-          analysisStatus: view.analysis,
+          analysisStatus: sidebarAnalysis,
           projectGit,
           capabilities: view.capabilities,
         }
@@ -671,7 +717,7 @@ class DshService {
           revision: projection.revision || 0,
           updatedAt: null,
           analyzing: false,
-          analysisStatus: view.analysis,
+          analysisStatus: sidebarAnalysis,
           projectGit,
           capabilities: view.capabilities,
         };

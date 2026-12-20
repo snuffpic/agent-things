@@ -98,10 +98,30 @@ class StartupController {
     }
     const fresh = snapshot.apps.filter(app => !this.seen.has(app.key) && !this.seenIncomplete.has(app.pid));
     if (this.seen.size > 256) this.seen = new Set(snapshot.apps.map(app => app.key));
+    // Track only a newly observed process. An update may keep its predecessor
+    // alive, or launch hidden until a later NSWorkspace activation.
+    const newcomer = fresh.length === 1 ? fresh[0] : null;
+    if (this.adapter.codex && newcomer?.launchedAt > 0 && this.launchCandidate?.key !== newcomer.key
+        && this.now() - newcomer.launchedAt <= MAX_LAUNCH_AGE_MS) {
+      this.launchCandidate = { key: newcomer.key, deadline: newcomer.launchedAt + MAX_STARTUP_WAIT_MS };
+    }
+    const candidate = this.adapter.codex && newcomer && this.launchCandidate?.key === newcomer.key ? this.launchCandidate : null;
+    if (candidate && this.now() > candidate.deadline) {
+      // Stop polling. Only a foreground return of this same untouched process
+      // gets one short recovery window. Never re-arm a used session.
+      if (candidate.recovered || candidate.wasForeground) {
+        this.remember([newcomer]);
+        return;
+      }
+      if (snapshot.apps.length > 1 || snapshot.frontmostPid !== newcomer.pid) return;
+      this.windowSeen = null;
+      candidate.recovered = true;
+      candidate.deadline = this.now() + MAX_LAUNCH_AGE_MS;
+    }
     // An updater relaunch can briefly overlap the retiring process. Keep the young
     // newcomer unclaimed until it is alone instead of marking it seen forever.
     if (fresh.length === 1 && snapshot.apps.length > 1 && fresh[0].launchedAt > 0
-        && this.now() - fresh[0].launchedAt <= MAX_LAUNCH_AGE_MS) {
+        && (this.now() - fresh[0].launchedAt <= MAX_LAUNCH_AGE_MS || candidate)) {
       for (const app of snapshot.apps) if (app !== fresh[0]) this.seen.add(app.key);
       this.pendingLaunch = true;
       return;
@@ -121,6 +141,10 @@ class StartupController {
     }
     this.pendingIdentity = null;
     const age = now - app.launchedAt;
+    if (!app.argumentsKnown && candidate) {
+      this.pendingLaunch = true;
+      return;
+    }
     if (!app.argumentsKnown || app.debugPort !== null) {
       this.seen.add(app.key);
       return;
@@ -134,12 +158,25 @@ class StartupController {
     const keyboardIdleMs = hasKeyboardClock ? snapshot.keyboardIdleMs : snapshot.inputIdleMs;
     const launchDeadline = this.launchCandidate?.key === app.key
       ? this.launchCandidate.deadline : app.launchedAt + MAX_LAUNCH_AGE_MS;
-    const untouched = age >= 0 && now <= launchDeadline && keyboardIdleMs >= age;
+    const foreground = snapshot.frontmostPid === app.pid;
+    // Once foregrounded, protect input even if the user has already switched away.
+    // Allow for notification delivery latency around first activation.
+    let protectedAge = age;
+    if (candidate && hasKeyboardClock) {
+      if (foreground) candidate.wasForeground = true;
+      if (app.activationAt === null && !candidate.wasForeground && snapshot.frontmostPid > 0) {
+        protectedAge = 0;
+      } else if (Number.isFinite(app.activationAt)) {
+        protectedAge = Math.min(age, Math.max(WINDOW_SETTLE_MS, now - app.activationAt + WINDOW_SETTLE_MS));
+      }
+    }
+    const untouched = age >= 0 && now <= launchDeadline && keyboardIdleMs >= protectedAge;
     const inputQuiet = !hasKeyboardClock || snapshot.inputIdleMs >= INPUT_QUIET_MS;
     const ready = this.hostReady(app);
     // Dock and navigation clicks settle before the handoff. Typing still protects
     // the running session, and the native helper rechecks input immediately before quit.
-    if (untouched && (!ready || snapshot.frontmostPid !== app.pid || !inputQuiet)) {
+    const backgroundReady = candidate && !candidate.wasForeground && hasKeyboardClock && snapshot.frontmostPid > 0;
+    if (untouched && (!ready || (!foreground && !backgroundReady) || !inputQuiet)) {
       if (this.launchCandidate?.key !== app.key) this.launchCandidate = { key: app.key, deadline: app.launchedAt + MAX_STARTUP_WAIT_MS };
       const reason = !app.finishedLaunching ? 'launching' : !ready ? 'host-starting'
         : snapshot.frontmostPid !== app.pid ? 'background' : 'input-settling';
@@ -155,7 +192,7 @@ class StartupController {
 
     // Remember rejected candidates too, so a running window is never revisited later.
     this.seen.add(app.key);
-    if (!untouched || snapshot.frontmostPid !== app.pid) {
+    if (!untouched) {
       await this.adapter.record('skipped-active-or-background', { processKey: app.key,
         reason: age < 0 ? 'invalid-launch-time' : now > launchDeadline ? 'launch-window-expired' : 'keyboard-input',
         ageMs: age, inputIdleMs: snapshot.inputIdleMs, keyboardIdleMs, frontmostPid: snapshot.frontmostPid });
@@ -170,6 +207,12 @@ class StartupController {
       return;
     }
     if (await this.adapter.portInUse()) {
+      if (candidate) {
+        this.seen.delete(app.key);
+        this.pendingLaunch = true;
+        if (this.waitingFor === app.key + ':port') return;
+        this.waitingFor = app.key + ':port';
+      }
       await this.adapter.record('port-in-use');
       return;
     }
@@ -199,7 +242,7 @@ class StartupController {
       return;
     }
 
-    this.pendingHandoff = { app, inputStamp: snapshot.inputStamp, requestedAt: this.now() };
+    this.pendingHandoff = { app, background: snapshot.frontmostPid !== app.pid, inputStamp: snapshot.inputStamp, requestedAt: this.now() };
     await this.adapter.record('quit-accepted', { pendingHandoff: this.pendingHandoff });
     const absent = await this.waitForExit(app, snapshot.inputStamp);
     if (!absent) {
@@ -244,6 +287,7 @@ class StartupController {
   }
 
   async reopen(absent, inputStamp) {
+    const background = this.pendingHandoff?.background;
     await this.adapter.record('reopening');
     this.pendingHandoff = null;
     if (this.stopped) return;
@@ -267,7 +311,7 @@ class StartupController {
 
     const beforeShow = await this.adapter.snapshot();
     this.remember(beforeShow.apps);
-    const undisturbed = absent.inputStamp === inputStamp
+    const undisturbed = !background && absent.inputStamp === inputStamp
       && beforeLaunch.inputStamp === inputStamp
       && beforeShow.inputStamp === inputStamp
       && beforeShow.frontmostPid === beforeLaunch.frontmostPid
@@ -303,7 +347,9 @@ class StartupController {
         // reopening the app changes the input stamp, so their new session stays untouched.
         if (!followedReplacement && untouched && current.apps.length === 1 &&
             candidate.argumentsKnown && candidate.debugPort === null &&
-            (current.frontmostPid === candidate.pid || current.frontmostPid === waitingFor.pid)) {
+            !candidate.startupFailed
+            && (current.frontmostPid === candidate.pid || current.frontmostPid === waitingFor.pid
+              || (this.adapter.codex && current.frontmostPid > 0))) {
           if (!this.hostReady(candidate)) continue;
           this.seen.add(candidate.key);
           followedReplacement = true;
@@ -318,6 +364,9 @@ class StartupController {
             return null;
           }
           this.pendingHandoff.app = candidate;
+          if (current.frontmostPid !== candidate.pid && current.frontmostPid !== waitingFor.pid) {
+            this.pendingHandoff.background = true;
+          }
           await this.adapter.record('quit-accepted', { pendingHandoff: this.pendingHandoff });
           waitingFor = candidate;
           continue;

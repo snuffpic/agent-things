@@ -17,7 +17,6 @@ const CODEX_BUNDLE_ID = 'com.openai.codex';
 // "ChatGPT failed to start" dialog. Wait for its startup-complete log marker
 // (or a conservative fallback settle window if the log file is unavailable).
 const CODEX_FALLBACK_SETTLE_MS = 7000;
-const CODEX_MAX_PROBE_AGE_MS = 120000;
 const CODEX_LOG_READ_WINDOW = 65536;
 const CODEX_READY_MARKERS = [
   'Host startup critical-path phases completed',
@@ -58,7 +57,6 @@ function inspectCodexStartup(app, { logsDir, now = Date.now(), fallbackSettleMs 
   }
   if (!Number.isFinite(app.launchedAt) || app.launchedAt <= 0) return null;
   const ageMs = now - app.launchedAt;
-  if (ageMs > CODEX_MAX_PROBE_AGE_MS) return null;
 
   const dirs = new Set([utcDateDir(logsDir, app.launchedAt), utcDateDir(logsDir, now)]);
   const pidToken = `-${app.pid}-`;
@@ -163,15 +161,22 @@ function startWatcher({ root, settings, log, onLaunch = () => {} }) {
 
   const codexLogsDirPromise = resolveCodexLogsDir(settings.app, settings.startupLogsDir);
 
+  // The keyboard idle clock is system-wide. Only discount work in other
+  // apps when we observed this launch and its entire activation history.
+  let launch = null;
   const adapter = {
     async snapshot() {
       const data = await native('snapshot');
       const logsDir = await codexLogsDirPromise;
+      adapter.codex = Boolean(logsDir);
       if (!logsDir || !Array.isArray(data.apps)) return data;
       const now = Date.now();
       return {
         ...data,
         apps: data.apps.map(app => {
+          if (launch && launch.pid === app.pid && launch.time >= app.launchedAt) {
+            app.activationAt = launch.activationAt;
+          }
           const readiness = inspectCodexStartup(app, { logsDir, now });
           return readiness ? { ...app, ...readiness } : app;
         })
@@ -228,7 +233,13 @@ function startWatcher({ root, settings, log, onLaunch = () => {} }) {
   const lines = readline.createInterface({ input: observer.stdout });
   lines.on('line', line => {
     try {
-      if (JSON.parse(line).event === 'NSWorkspaceDidLaunchApplicationNotification') onLaunch();
+      const { event, pid } = JSON.parse(line);
+      if (event === 'NSWorkspaceDidLaunchApplicationNotification') {
+        launch = { pid, time: Date.now(), activationAt: null };
+        onLaunch();
+      } else if (event === 'NSWorkspaceDidActivateApplicationNotification' && launch && launch.pid === pid) {
+        launch.activationAt ??= Date.now();
+      }
     } catch { /* Ignore incomplete native notifications. */ }
     pump();
   });

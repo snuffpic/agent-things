@@ -9,7 +9,7 @@ const { AntigravityService, DEFAULT_PORT, DEFAULT_STATE_FILE } = require('../src
 const { AntigravityInjector } = require('../src/harnesses/antigravity/antigravity-injector.cjs');
 const { ANTIGRAVITY_CDP_PORT } = require('../src/cdp.cjs');
 const { requestProgressHttp } = require('../src/local-progress-http.cjs');
-const { assertIntegrationEnabled } = require('../src/cli/integration-state.cjs');
+const { assertIntegrationEnabled, managedRuntime } = require('../src/cli/integration-state.cjs');
 const { serveMcp } = require('../src/mcp-stdio.cjs');
 const { readConfiguredLang } = require('../src/i18n.cjs');
 
@@ -54,11 +54,12 @@ async function main() {
   const watchStartup = isDaemon && process.argv.includes('--watch-startup') && !process.argv.includes('--no-ui');
   const port = Number(process.env.SESSION_STATUS_PORT ?? DEFAULT_PORT);
   const stateFile = process.env.SESSION_STATUS_STATE_FILE || DEFAULT_STATE_FILE;
+  const proxyOnly = !isDaemon && managedRuntime();
   let service = null, injector = null, watcher = null, stopping = false, refreshing = false, remote = false;
   const request = (route, body) => requestProgressHttp(stateFile, route, body, port);
   const ensureService = async () => {
     assertIntegrationEnabled('antigravity');
-    if (service || stopping) return;
+    if (proxyOnly || service || stopping) return;
     if (remote) {
       try { await request('/health'); return; }
       catch { remote = false; }
@@ -91,7 +92,7 @@ async function main() {
     }
     finally { refreshing = false; }
   };
-  const timer = setInterval(refresh, 2500);
+  const timer = proxyOnly ? null : setInterval(refresh, 2500);
   void refresh();
   const shutdown = async () => {
     if (stopping) return;

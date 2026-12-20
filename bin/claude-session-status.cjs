@@ -6,7 +6,7 @@ const { ClaudeService, DEFAULT_PORT, DEFAULT_STATE_FILE } = require('../src/harn
 const { ClaudeInjector } = require('../src/harnesses/claude/claude-injector.cjs');
 const { requestProgressHttp } = require('../src/local-progress-http.cjs');
 const { serveMcp } = require('../src/mcp-stdio.cjs');
-const { assertIntegrationEnabled } = require('../src/cli/integration-state.cjs');
+const { assertIntegrationEnabled, managedRuntime } = require('../src/cli/integration-state.cjs');
 const { readConfig } = require('../src/cli/setup-orchestrator.cjs');
 const { readConfiguredLang } = require('../src/i18n.cjs');
 
@@ -24,8 +24,8 @@ async function main(args = process.argv.slice(2)) {
   const port = Number(process.env.SESSION_STATUS_PORT ?? DEFAULT_PORT);
   let service = null, injector = null, stopping = false, refreshing = false;
   const request = (route, body) => requestProgressHttp(stateFile, route, body, port || undefined);
-  try { await request('/health'); }
-  catch {
+  const proxyOnly = !args.includes('--daemon') && managedRuntime();
+  if (!proxyOnly) {
     service = new ClaudeService({ stateFile, port });
     try { await service.start(); }
     catch (error) { if (error.code !== 'EADDRINUSE') throw error; await request('/health'); service = null; }
@@ -38,7 +38,7 @@ async function main(args = process.argv.slice(2)) {
     catch (error) { if (error.code === 'INTEGRATION_DISABLED') await stop(); else process.stderr.write(`[agent-things claude] ${error.message}\n`); }
     finally { refreshing = false; }
   };
-  const timer = setInterval(refresh, 1000);
+  const timer = proxyOnly ? null : setInterval(refresh, 1000);
   const stop = async () => {
     if (stopping) return;
     stopping = true; clearInterval(timer);

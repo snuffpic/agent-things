@@ -275,6 +275,29 @@ function restartStaleThingsSidecar(homeDirectory = home) {
   } catch {}
 }
 
+// Pre-1.5.3 MCP clients could seize the HTTP port between bootout and
+// bootstrap. Retire only the authenticated owner running our exact MCP command.
+async function releaseLegacyOwner(app, runtime) {
+  const file = path.join(dataDirFor(app, { home }), 'manual-state.json');
+  const credentials = file + '.http.json';
+  if (!fs.existsSync(credentials)) return;
+  const { pid } = JSON.parse(fs.readFileSync(credentials, 'utf8'));
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
+  let command;
+  try {
+    command = execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim();
+  } catch { return; }
+  const script = path.join(runtime, 'bin', app + '-session-status.cjs');
+  if (!command.endsWith('/node ' + script + (app === 'codex' ? ' mcp' : ''))) return;
+  const { requestProgressHttp } = require('../local-progress-http.cjs');
+  const health = await requestProgressHttp(file, '/health');
+  if (health.runtimeVersion || JSON.parse(fs.readFileSync(credentials, 'utf8')).pid !== pid) return;
+  process.kill(pid, 'SIGTERM');
+  for (let i = 0; i < 50 && fs.existsSync(credentials); i++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
 async function executeSetupUnlocked({ lang = 'zh', enabledApps = ['codex', 'antigravity'], autoRestartCodex = false, autoRestartAntigravity = false, verify = async () => {} }) {
   const en = lang === 'en';
   assertSetupIdle();
@@ -351,6 +374,9 @@ async function executeSetupUnlocked({ lang = 'zh', enabledApps = ['codex', 'anti
     if (enabledApps.length) {
       installRuntime(root, runtime, { enabledApps, dataDir: DATA_DIR, homeDirectory: home });
       runtimeChanged = true;
+      for (const app of enabledApps) {
+        if (app !== 'deepseek') await releaseLegacyOwner(app, runtime);
+      }
     }
     if (enabledApps.includes('codex')) {
       await installBackgroundDaemon(root, { refreshRuntime: false });

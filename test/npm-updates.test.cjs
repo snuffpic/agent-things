@@ -87,7 +87,7 @@ function worker(t, fixture, { fail = false, pending = false, installed = true, e
     './lifecycle-lock.cjs': require('../src/lifecycle-lock.cjs'),
     './cli/setup-orchestrator.cjs': { readConfig: () => installed ? { installed: true, lang: 'en' , enabledApps } : { installed: false } },
     './resolve.cjs': { resolveNode: () => process.execPath },
-    './local-progress-http.cjs': { requestProgressHttp: async () => ({}) },
+    './local-progress-http.cjs': { requestProgressHttp: async () => ({ runtimeVersion: '1.1.0' }) },
   };
   const mod = { exports: {} };
   const source = fs.readFileSync(path.join(__dirname, '../src/npm-updates.cjs'), 'utf8');
@@ -249,3 +249,24 @@ test('launching failure persists the actual reason and allows retry', async t =>
   assert.equal(fixture.api.readUpdateStatus().error, 'bootstrap rejected');
   assert.doesNotThrow(() => fixture.api.assertSetupIdle());
 });
+
+for (const host of ['codex', 'antigravity', 'claude']) {
+  test(host + ' uses the shared installation, update state and lock', async t => {
+    const fixture = worker(t, archive(t), { enabledApps: ['codex', 'antigravity', 'claude'] });
+    fixture.fakeProcess.env = { AGENT_THINGS_HOST: host };
+    const info = await fixture.api.getUpdateInfo();
+    assert.equal(info.currentVersion, '1.0.0');
+    assert.equal(info.available, true);
+    const lock = path.join(fixture.data, 'installation.lock');
+    fs.writeFileSync(lock, String(process.pid));
+    await assert.rejects(fixture.api.startUpdate());
+    fs.unlinkSync(lock);
+    const { id } = await fixture.api.startUpdate();
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fixture.data, 'npm-update.json'))).id, id);
+    await fixture.api.runUpdate(id);
+    const result = await fixture.api.getUpdateInfo();
+    assert.equal(result.currentVersion, '1.1.0');
+    assert.equal(result.update.stage, 'completed');
+    assert.deepEqual(fixture.calls.find(([action]) => action === 'setup')[1].enabledApps, ['codex', 'antigravity', 'claude']);
+  });
+}

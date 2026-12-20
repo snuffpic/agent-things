@@ -792,7 +792,7 @@ function installCodexSessionStatus(version, restored, embedded) {
           target.manualCheckError = '';
         }
         const active = showAppUpdate(info);
-        target.updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 60000);
+        target.updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 5000);
       } catch (error) {
         if (panel !== target) return;
         target.updateConnectionError = error.message;
@@ -825,14 +825,14 @@ function installCodexSessionStatus(version, restored, embedded) {
           }, 5000);
         }
         const active = showAppUpdate(info);
-        target.updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 60000);
+        target.updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 5000);
       } catch (error) {
         if (panel !== target) return;
         target.updateChecking = false;
         target.manualCheckStatus = 'failed';
         target.manualCheckError = error.message;
         showAppUpdate(target.updateInfo);
-        target.updateTimer = setTimeout(pollAppUpdate, 60000);
+        target.updateTimer = setTimeout(pollAppUpdate, 5000);
       }
     };
     appUpdateButton.onclick = async () => {

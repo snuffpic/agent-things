@@ -643,3 +643,86 @@ test('a process whose bootstrap already failed is skipped without quitting', asy
   assert.equal(controller.pendingLaunch, false);
   assert.equal(controller.seen.has('new'), true);
 });
+
+const background = { frontmostPid: 1, keyboardIdleMs: 600000, inputIdleMs: 600000 };
+const codex = { codex: true };
+const quietExit = [snapshot([], background), snapshot([], background),
+  snapshot([app({ key: 'debug', pid: 43, debugPort: 39222 })], background)];
+
+test('Codex background handoff never activates the reopened client', async () => {
+  const { calls } = await baselined([snapshot([app()], background), ...quietExit], {}, codex);
+  assert.deepEqual(calls, ['quit', 'launch']);
+});
+
+test('Codex update survives prolonged process overlap and a retiring debug port', async () => {
+  const old = app({ key: 'old', pid: 41, launchedAt: NOW - 600000, debugPort: 39222 });
+  let busy = true;
+  const ctx = harness([snapshot([old]), snapshot([old, app()], background),
+    snapshot([old, app()], background), snapshot([app()], background), snapshot([app()], background),
+    ...quietExit], {}, { ...codex, portInUse: async () => busy });
+  await ctx.controller.tick();
+  await ctx.controller.tick();
+  ctx.clock.now += 30000;
+  await ctx.controller.tick();
+  await ctx.controller.tick();
+  assert.deepEqual(ctx.calls, []);
+  assert.equal(ctx.controller.pendingLaunch, true);
+  busy = false;
+  await ctx.controller.tick();
+  assert.deepEqual(ctx.calls, ['quit', 'launch']);
+});
+
+test('a windowless Codex update sleeps after timeout and recovers on activation', async () => {
+  const hidden = snapshot([app({ windows: 0 })], background);
+  const ctx = await baselined([hidden, hidden, snapshot([app()], { ...background, frontmostPid: 42 }),
+    ...quietExit], {}, codex);
+  ctx.clock.now += 180000;
+  await ctx.controller.tick();
+  assert.equal(ctx.controller.pendingLaunch, false);
+  assert.deepEqual(ctx.calls, []);
+  await ctx.controller.tick();
+  assert.deepEqual(ctx.calls, ['quit', 'launch', 'show']);
+});
+
+test('late Codex activation with typing never restarts the client', async () => {
+  const hidden = snapshot([app({ windows: 0 })], background);
+  const ctx = await baselined([hidden, hidden, snapshot([app()], { keyboardIdleMs: 10 })], {}, codex);
+  ctx.clock.now += 180000;
+  await ctx.controller.tick();
+  await ctx.controller.tick();
+  assert.deepEqual(ctx.calls, []);
+});
+
+test('Codex handoff follows one automatic background replacement without showing it', async () => {
+  const { calls } = await baselined([snapshot([app()], background),
+    snapshot([app({ key: 'replacement', pid: 50 })], background), ...quietExit], {}, codex);
+  assert.deepEqual(calls, ['quit', 'quit', 'launch']);
+});
+
+test('keyboard activity in another app delays a known background launch until quiet', async () => {
+  const client = app({ activationAt: null });
+  const ctx = await baselined([
+    snapshot([client], { ...background, inputIdleMs: 25, keyboardIdleMs: 25 }),
+    snapshot([client], { ...background, inputIdleMs: 700, keyboardIdleMs: 700 }),
+    ...quietExit], {}, codex);
+  assert.deepEqual(ctx.calls, []);
+  assert.equal(ctx.controller.pendingLaunch, true);
+  await ctx.controller.tick();
+  assert.deepEqual(ctx.calls, ['quit', 'launch']);
+});
+
+test('activation followed by typing protects Codex even if already back in the background', async () => {
+  const { calls } = await baselined([
+    snapshot([app({ activationAt: NOW - 1200 })], { ...background, inputIdleMs: 800, keyboardIdleMs: 800 })
+  ], {}, codex);
+  assert.deepEqual(calls, []);
+});
+
+test('Codex waits for process arguments, then leaves the configured debug client alone', async () => {
+  const ctx = await baselined([snapshot([app({ argumentsKnown: false })], background),
+    snapshot([app({ debugPort: 39222 })], background)], {}, codex);
+  assert.equal(ctx.controller.pendingLaunch, true);
+  await ctx.controller.tick();
+  assert.equal(ctx.controller.pendingLaunch, false);
+  assert.deepEqual(ctx.calls, []);
+});

@@ -4,6 +4,11 @@ const path = require('node:path');
 const { createPresentation } = require('../src/ui-foundation.cjs');
 
 function buildSharedUi() {
+  const manifest = path.join(__dirname, '../mods/agent-things-ui/.claude-plugin/plugin.json');
+  const plugin = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  plugin.version = require('../package.json').version;
+  fs.writeFileSync(manifest, JSON.stringify(plugin, null, 2) + '\n');
+
   const target = path.join(__dirname, '../mods/agent-things-ui/hooks/foundation.js');
   const source = `// Generated from src/ui-foundation.cjs. Edit the shared source.\nconst presentation = (${createPresentation.toString()})();\nexport const { lang, labels, colors, taskLabels, strings, locales, layout, accent, claudeCodeThemes, normalizeHexColor, resolveAccentPalette, t, format, forLang, formatDate, progressValue, progressState, draftTransition, analysisDisabled, updateBannerState } = presentation;\n`;
   fs.writeFileSync(target, source);

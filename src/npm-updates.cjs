@@ -8,12 +8,12 @@ const launchd = require('./launchd.cjs');
 const { requestProgressHttp } = require('./local-progress-http.cjs');
 const { resolveNode } = require('./resolve.cjs');
 const { readConfiguredLang } = require('./i18n.cjs');
-const { dataDirFor, detectHost } = require('./data-dir.cjs');
+const { dataDirFor } = require('./data-dir.cjs');
 
 const REGISTRY = 'https://registry.npmjs.org';
 let dataDirCache = null;
-// 按当前 harness 惰性解析：模块加载期不把宿主路径写死。
-const dataDir = () => (dataDirCache ||= dataDirFor(detectHost(process.env), { home: os.homedir(), env: process.env }));
+// Match setup-orchestrator: the runtime, update job and lifecycle lock share one installation.
+const dataDir = () => (dataDirCache ||= dataDirFor('codex', { home: os.homedir(), env: process.env }));
 const STATUS_FILE = () => path.join(dataDir(), 'npm-update.json');
 const CHECK_FILE = () => path.join(dataDir(), 'npm-version-check.json');
 // Bootstrap explicitly; keeping this outside LaunchAgents prevents a login-time upgrade.
@@ -151,6 +151,7 @@ function pendingAnalysis() {
 }
 
 async function verifyServices({ enabledApps, runtime }) {
+  const expectedVersion = JSON.parse(fs.readFileSync(path.join(runtime, 'package.json'), 'utf8')).version;
   const deadline = Date.now() + 15000;
   let error;
   do {
@@ -168,9 +169,11 @@ async function verifyServices({ enabledApps, runtime }) {
         }
         const label = { codex: 'com.codexsessionstatus.agent', antigravity: 'com.antigravity.session-status', claude: 'com.agentthings.claude' }[app];
         if (!/\bpid = [1-9]\d*/.test(launchd.printJob(label) || '')) throw new Error(msg(`${app} 后台服务未启动`, `${app} background service is not running`));
-        if (app === 'codex') await requestProgressHttp(path.join(dataDir(), 'manual-state.json'), '/health');
-        if (app === 'antigravity') await requestProgressHttp(path.join(os.homedir(), '.gemini/antigravity/session-status/manual-state.json'), '/health');
-        if (app === 'claude') await requestProgressHttp(path.join(os.homedir(), 'Library/Application Support/AgentThings/claude/manual-state.json'), '/health');
+        const stateFile = path.join(dataDirFor(app, { home: os.homedir(), env: process.env }), 'manual-state.json');
+        const health = await requestProgressHttp(stateFile, '/health');
+        if (health.runtimeVersion !== expectedVersion) {
+          throw new Error(msg(`${app} 未加载目标版本 ${expectedVersion}`, `${app} did not load version ${expectedVersion}`));
+        }
       }
       if (!fs.existsSync(path.join(runtime, 'package.json'))) throw new Error(msg('安装后的版本信息缺失', 'Installed version metadata is missing'));
       return;

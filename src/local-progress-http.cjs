@@ -7,6 +7,7 @@ const path = require('node:path');
 const { errorDetails, progressError } = require('./progress-error.cjs');
 const { readConfiguredLang } = require('./i18n.cjs');
 
+const runtimeVersion = require('../package.json').version;
 const MAX_BODY_BYTES = 1024 * 1024;
 const nativeOrigin = origin => !origin || origin === 'null' || origin === 'vscode-file://vscode-app' || /^vscode-webview:\/\/[a-z0-9-]+$/.test(origin) || /^plugin:\/\/[a-z0-9_-]+$/.test(origin);
 
@@ -112,7 +113,7 @@ async function startProgressHttp({ port, stateFile, handle, brainDir }) {
     }
 
     if (req.method === 'GET' && url.pathname === '/health') {
-      send(200, { service: 'agent-things', version: 1, stateId });
+      send(200, { service: 'agent-things', version: 1, stateId, runtimeVersion });
       return;
     }
 

@@ -44,3 +44,27 @@ test('a Codex MCP owner releases its lock and rejects writes after disabling', a
  assert.equal(fs.existsSync(path.join(data,'manual-state.json')),false);
  child.stdin.end();await once(child,'exit');
 });
+
+for (const host of ['codex', 'antigravity', 'claude']) {
+  test(host + ' managed MCP remains a proxy while daemon is offline', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-mcp-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    for (const entry of ['src', 'bin', 'package.json']) {
+      fs.cpSync(path.join(__dirname, '..', entry), path.join(root, entry), { recursive: true });
+    }
+    fs.writeFileSync(path.join(root, '.agent-things-managed.json'), JSON.stringify({ managed: true }));
+    const state = path.join(root, 'manual-state.json');
+    const args = host === 'codex' ? ['mcp', '--data-dir', root] : ['--no-ui'];
+    const child = spawn(process.execPath, [path.join(root, 'bin', host + '-session-status.cjs'), ...args], {
+      env: { ...process.env, HOME: root, SESSION_STATUS_PORT: '0', SESSION_STATUS_STATE_FILE: state }
+    });
+    t.after(() => child.kill());
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n');
+    const [data] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+    assert.equal(JSON.parse(data).result.serverInfo.name, host + '-session-status');
+    assert.equal(fs.existsSync(state + '.http.json'), false);
+    assert.equal(fs.existsSync(path.join(root, 'agent.lock')), false);
+    child.stdin.end();
+    await once(child, 'exit');
+  });
+}

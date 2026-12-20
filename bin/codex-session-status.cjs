@@ -18,14 +18,14 @@ const { readConfiguredLang } = require('../src/i18n.cjs');
 function resolveSessionKey(store, convId) { return store.resolveKey(convId); }
 
 async function runMcpServer({ store, directory, port }) {
-  const { assertIntegrationEnabled } = require('../src/cli/integration-state.cjs');
+  const { assertIntegrationEnabled, managedRuntime } = require('../src/cli/integration-state.cjs');
   assertIntegrationEnabled('codex');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const lock = path.join(directory, 'agent.lock');
 
   let agent = null;
   let scanTimer = null;
-  const canRunAgent = tryAcquirePidLock(lock);
+  const canRunAgent = !managedRuntime() && tryAcquirePidLock(lock);
 
   if (canRunAgent) {
     try {

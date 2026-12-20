@@ -182,7 +182,8 @@ test('inspectCodexStartup tracks ChatGPT startup log completion, failure, stale 
   assert.deepEqual(inspectCodexStartup(candidate, { logsDir, now: nextDayNow }), { startupReady: true });
 });
 
-test('startWatcher waits for ChatGPT startup log completion before sending quit', async t => {
+for (const background of [false, true]) {
+test(`startWatcher waits for ChatGPT startup log completion before sending quit (background=${background})`, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-codex-ready-'));
   const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-codex-logs-'));
   t.after(() => {
@@ -229,7 +230,7 @@ if (mode === 'watch') {
     key: '4343:${launchedAt + 1000}', pid: 4343, launchedAt: ${launchedAt + 1000},
     finishedLaunching: true, windows: 1, argumentsKnown: true, debugPort: 39222
   }] : [];
-  emit({ apps, frontmostPid: step === 'running' ? ${pid} : 1, inputIdleMs: 60000, keyboardIdleMs: 60000, inputStamp: 11 });
+  emit({ apps, frontmostPid: step === 'running' ? ${background ? 1 : pid} : 1, inputIdleMs: 500, keyboardIdleMs: ${background ? 500 : 60000}, inputStamp: 11 });
 } else if (mode === 'quit') {
   fs.appendFileSync(path.join(root, 'quits.log'), String(Date.now()) + '\\n');
   fs.writeFileSync(phaseFile, JSON.stringify({ step: 'exited' }));
@@ -282,4 +283,7 @@ if (mode === 'watch') {
   assert.ok(readyMarkedAt > 0, 'expected waiting-startup before marking ready');
   assert.ok(quits[0] >= readyMarkedAt, `quit (${quits[0]}) must happen after startup completion marker (${readyMarkedAt})`);
   assert.ok(events.some(line => line.startsWith('startup: waiting-startup ')));
+  const result = JSON.parse(fs.readFileSync(path.join(root, 'state.json'), 'utf8'));
+  assert.equal(result.shown, !background);
 });
+}

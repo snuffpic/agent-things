@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3 (2026-12-20)
+
+- Codex 支持后台启动、更新进程交替和首次激活时恢复挂载，后台重开时保留前台焦点。
+- Codex、Antigravity 和 Claude 共用升级状态、版本缓存和安装锁。升级时校验各后台实际加载的版本，任务记录仍按客户端独立保存。
+
 ## 1.5.2 (2026-12-15)
 
 - **ChatGPT: sidebar rings for brand-new threads**: new ChatGPT sidebar rows expose a temporary `client-new-thread:` id while the real conversation UUID lives only in the row's React fiber, so rings/cards could bind to the wrong thread, analyze or source-locate failed. The Codex service now resolves the real `conversationId` from the fiber (Main World `Runtime.evaluate`), stores it on the row (`data-agent-things-thread-id` / `-source`), reconciles when it appears, rewrites pending requests to the UUID, and returns a clear “send a message first” error for truly uninitialized drafts. `projectGit`, `navigateSource` and `locate` also resolve the mapped id.

@@ -2543,7 +2543,7 @@
           manualCheckError = '';
         }
         const active = renderUpdateUi(info);
-        updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 60000);
+        updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 5000);
       } catch (err) {
         updateConnectionError = err?.message || str('cardOpFailed');
         if (currentUpdateInfo) renderUpdateUi(currentUpdateInfo);
@@ -2584,13 +2584,13 @@
           }, 5000);
         }
         const active = renderUpdateUi(info);
-        updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 60000);
+        updateTimer = setTimeout(pollAppUpdate, active ? 2000 : 5000);
       } catch (err) {
         updateChecking = false;
         manualCheckStatus = 'failed';
         manualCheckError = err?.message || str('cardOpFailed');
         renderUpdateUi();
-        updateTimer = setTimeout(pollAppUpdate, 60000);
+        updateTimer = setTimeout(pollAppUpdate, 5000);
       }
     }
 

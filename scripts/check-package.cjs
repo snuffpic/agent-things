@@ -42,6 +42,7 @@ try {
   assert.ok(!pkg.private);
   assert.equal(pkg.oktamindPlugin, 'outputs/oktamind/session-progress');
   const dshBundlePkg = JSON.parse(fs.readFileSync(path.join(unpacked, 'packages/dsh-agent-things/package.json'), 'utf8'));
+  assert.equal(require(path.join(unpacked, 'mods/agent-things-ui/.claude-plugin/plugin.json')).version, pkg.version, 'Claude plugin version must match root package.json');
   assert.equal(dshBundlePkg.version, pkg.version, 'DSH bundle version must match root package.json');
   const oktaPluginManifest = JSON.parse(fs.readFileSync(path.join(unpacked, 'outputs/oktamind/session-progress/plugin.json'), 'utf8'));
   const oktaPluginPkg = JSON.parse(fs.readFileSync(path.join(unpacked, 'outputs/oktamind/session-progress/package.json'), 'utf8'));

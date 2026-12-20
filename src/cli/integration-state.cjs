@@ -12,4 +12,9 @@ function assertIntegrationEnabled(app) {
     throw Object.assign(new Error(en ? 'Integration for this application is disabled; please reload the host MCP configuration.' : '此应用的插件已停用，请重新加载宿主 MCP 配置。'), { code: 'INTEGRATION_DISABLED' });
   }
 }
-module.exports = { assertIntegrationEnabled };
+// Installed MCP adapters must never take over a daemon port during upgrades.
+// Standalone entry points still own their service.
+function managedRuntime() {
+  return fs.existsSync(path.join(__dirname, '../../.agent-things-managed.json'));
+}
+module.exports = { assertIntegrationEnabled, managedRuntime };

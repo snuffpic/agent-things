@@ -232,7 +232,7 @@ export function register(on) {
     // 账本同步由 watchChanges 负责；这里跟进升级进度与长会话周期重查。
     $.clock.every(2000, async () => {
       const updating = ['queued', 'checking', 'downloading', 'waiting', 'installing'].includes(updateInfo?.update?.stage);
-      const refreshDue = seen && !checkingUpdate && lastUpdateCheckedAt > 0 && Date.now() - lastUpdateCheckedAt >= 3600000;
+      const refreshDue = seen && !checkingUpdate && Date.now() - lastUpdateCheckedAt >= 5000;
       if (!seen || (!updating && !refreshDue) || (updating && busy)) return;
       await runUpdateCheck($, false);
     });
